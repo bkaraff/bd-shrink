@@ -119,7 +119,7 @@ After copying all playlist-referenced clips, the surgical rebuild does a final p
 | Tool | Purpose | Note |
 |------|---------|------|
 | `ffmpeg` + `ffprobe` | Encoding/probing | rpmfusion-free on Fedora |
-| `tsMuxeR` | BD authoring | v2.7.0 from GitHub binary |
+| `tsMuxeR` | BD authoring | Portable Linux CLI from the official [GitHub Releases](https://github.com/teaching-droid/tsMuxer/releases); user-local install supported |
 | `bc` | Math | |
 | `python3` | `bd_shrink/` package (stdlib only), tests | |
 | `systemd-run` | Transient services for all `run_ff` subprocesses (encode precompute, rebuild, ISO, burn) | Required |
@@ -161,7 +161,7 @@ Auto-launched when `-s`/`-o` are omitted (requires `gum`). The TUI runs in a loo
 - `EXTRAS_CLIPS` and `MAIN_CLIPS` have trailing newlines from `while read` — trimmed with parameter expansion (`${VAR%$'\n'}`) before use.
 - Playlist `clips` arrays are deduplicated during inventory assembly (preserving order).
 - **Pass 2 validation**: after encoding, the raw video output (`.h264` or `.hevc`) is checked for a NAL start code; corrupt files are removed so they don't reach `tsMuxeR`.
-- SRT subtitles are extracted but skipped in the tsMuxeR meta (tsMuxeR 2.7.0 on Linux lacks font rendering). PGS subtitles pass through. DVD/VobSub subtitles are filtered out.
+- SRT subtitles are extracted but currently skipped when building tsMuxeR meta; PGS subtitles pass through. DVD/VobSub subtitles are filtered out.
 - Movie-only mode allocates all space to video; audio + subtitle + container overhead can push total ~1–2% over target.
 
 ## Known issues

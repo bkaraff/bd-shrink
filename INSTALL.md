@@ -25,7 +25,7 @@ Copying only `bd_shrink.sh` into another directory is not supported — it will 
 | Tool | Where to get it | Check |
 |------|----------------|-------|
 | `ffmpeg` + `ffprobe` | `sudo dnf install ffmpeg` (from rpmfusion-free) | `ffmpeg -version` |
-| `tsMuxeR` | Download binary from [justdan96/tsMuxer](https://github.com/justdan96/tsMuxer/releases/tag/2.7.0) | `tsMuxeR --version` |
+| `tsMuxeR` | Official Linux x86_64 CLI ZIP from [teaching-droid/tsMuxer releases](https://github.com/teaching-droid/tsMuxer/releases) | `~/.local/bin/tsMuxeR` |
 | `bc` | `sudo dnf install bc` | `bc --version` |
 | `python3` | Usually pre-installed | `python3 --version` |
 | `systemd-run` | Part of `systemd` (always present on Fedora) | `systemd-run --version` |
@@ -34,13 +34,22 @@ Copying only `bd_shrink.sh` into another directory is not supported — it will 
 ## tsMuxeR Setup
 
 ```bash
-# Download and install the Linux binary (single file, no deps)
-wget https://github.com/justdan96/tsMuxeR/releases/download/2.7.0/tsMuxer-2.7.0-linux.zip
-unzip tsMuxer-2.7.0-linux.zip
-sudo cp tsMuxer/tsMuxeR /usr/local/bin/
-# Verify
-tsMuxeR --version
+# Example using the stable 4.0.0 x86_64 Linux CLI package; newer stable
+# releases are listed on the official GitHub Releases page.
+install_dir="$HOME/.local/opt/tsmuxer-4.0.0"
+mkdir -p "$install_dir" "$HOME/.local/bin"
+cd "$install_dir"
+curl -fLO https://github.com/teaching-droid/tsMuxer/releases/download/v4.0.0/tsMuxeR-4.0.0-linux-x64.zip
+curl -fLO https://github.com/teaching-droid/tsMuxer/releases/download/v4.0.0/tsMuxeR-4.0.0-linux-x64.zip.sha256
+sha256sum -c tsMuxeR-4.0.0-linux-x64.zip.sha256
+unzip -o tsMuxeR-4.0.0-linux-x64.zip tsMuxeR
+chmod 0755 tsMuxeR
+ln -sfn "$install_dir/tsMuxeR" "$HOME/.local/bin/tsMuxeR"
+"$HOME/.local/bin/tsMuxeR"
 ```
+
+The script recognizes `~/.local/bin/tsMuxeR` even when that directory is not
+on `PATH`, and invokes the resolved executable path through `systemd-run`.
 
 ## ffmpeg Setup (Fedora)
 

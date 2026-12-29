@@ -13,6 +13,7 @@ SAFETY_MARGIN="2"
 FIXED_BITRATE=""
 FIXED_CRF=""
 REENC_AUDIO=false
+TSMUXER_BIN=""
 EXTRAS_SCALE="1280:720"
 EXTRAS_AUDIO_BITRATE="128k"
 EXTRAS_CRF=22
@@ -478,16 +479,15 @@ show_install_deps() {
         ((++missing))
     fi
 
-    # tsMuxeR (GitHub binary only)
-    if command -v tsMuxeR &>/dev/null; then
+    # tsMuxeR (portable GitHub binary)
+    if command -v tsMuxeR &>/dev/null || [[ -x "$HOME/.local/bin/tsMuxeR" ]]; then
         echo "  ✓ tsMuxeR"
         ((++found))
     else
         echo "  ✗ tsMuxeR"
-        echo "    # Download and install (GitHub binary, no dnf package):"
-        echo "    wget https://github.com/justdan96/tsMuxer/releases/download/2.7.0/tsMuxer-2.7.0-linux.zip"
-        echo "    unzip tsMuxer-2.7.0-linux.zip"
-        echo "    sudo cp tsMuxer/tsMuxeR /usr/local/bin/"
+        echo "    Download the Linux x86_64 CLI ZIP from:"
+        echo "    https://github.com/teaching-droid/tsMuxer/releases"
+        echo "    Verify its adjacent .sha256 file and place tsMuxeR in ~/.local/bin/"
         ((++missing))
     fi
 
@@ -581,7 +581,16 @@ check_deps() {
         die "Python package directory missing: $PY_PKG_DIR — keep bd_shrink/ next to bd_shrink.sh (or invoke via a symlink to it)"
     fi
     local missing=()
-    for cmd in ffmpeg ffprobe tsMuxeR bc python3; do
+    TSMUXER_BIN="$(command -v tsMuxeR 2>/dev/null || true)"
+    if [[ -z "$TSMUXER_BIN" && -x "$HOME/.local/bin/tsMuxeR" ]]; then
+        TSMUXER_BIN="$HOME/.local/bin/tsMuxeR"
+    fi
+    if [[ -n "$TSMUXER_BIN" ]]; then
+        TSMUXER_BIN="$(readlink -f -- "$TSMUXER_BIN")"
+    else
+        missing+=(tsMuxeR)
+    fi
+    for cmd in ffmpeg ffprobe bc python3; do
         command -v "$cmd" &>/dev/null || missing+=("$cmd")
     done
     if [[ ${#missing[@]} -gt 0 ]]; then
@@ -1232,7 +1241,7 @@ if $MOVIE_ONLY; then
             if [[ -f "$sf_sup" ]]; then
                 sf="$sf_sup"; scodec="S_HDMV/PGS"
             elif [[ -f "$sf_srt" ]]; then
-                # Skip SRT subtitles — tsMuxeR 2.7.0 lacks font rendering on Linux
+                # SRT subtitles are currently skipped by this script; PGS is passed through.
                 srt_skipped=true
                 continue
             else
@@ -1255,7 +1264,7 @@ if $MOVIE_ONLY; then
     while read -r meta_line; do log "    $meta_line"; done < "$META_FILE"
 
     log "  Running tsMuxeR..."
-    run_ff tsMuxeR "$META_FILE" "$DST" > "$WORK_DIR/.tsmuxer_out.txt" 2>&1 || {
+    run_ff "$TSMUXER_BIN" "$META_FILE" "$DST" > "$WORK_DIR/.tsmuxer_out.txt" 2>&1 || {
         while IFS= read -r tline; do log "    tsMuxeR: $tline"; done < "$WORK_DIR/.tsmuxer_out.txt"
         die "tsMuxeR authoring failed"
     }
@@ -1327,7 +1336,7 @@ else
 
         log "  Remuxing: ${cid}.m2ts ($a audio, $s subtitle)"
         mkdir -p "$tmpout" 2>/dev/null || true
-        run_ff tsMuxeR "$meta" "$tmpout" || {
+        run_ff "$TSMUXER_BIN" "$meta" "$tmpout" || {
             warn "tsMuxeR failed for clip ${cid}"
             continue
         }
