@@ -1,14 +1,38 @@
-# bd_shrink — Budget Accuracy & Rewrite Plan
+# bd_shrink — Budget Accuracy Plan
 
 Branch: `plan/budget-and-rewrite` (planning only, no functional changes yet)
+
+## Decisions
+
+1. **Language: stay bash + Python.** A Rust rewrite is not a goal. Keep the
+   existing setup; only consider Rust later if a specific need appears.
+2. **Audio:** keep passthrough, add opt-in audio re-encoding. Make the existing
+   `--main-audio` (640k), `--commentary-ab` (128k), and `--extras-ab` (128k)
+   flags functional via a new opt-in mode (`--reencode-audio` or
+   `--audio-mode copy|reencode`). Lossless tracks (TrueHD, DTS-HD MA, PCM)
+   re-encode to AC3 in that mode; lossy tracks (DTS core, AC3) can remain
+   passthrough unless forced. Default stays passthrough for now; evaluate
+   flipping the default after measuring real size/quality trade-offs.
+   Budget must use exact target bitrates in re-encode mode and source
+   bitrates/measured sizes in passthrough mode.
+3. **Target semantics:** define units explicitly and move the budget math to
+   bytes/MiB internally. Align the default effective target with BD-RB
+   (`23500 MiB` for BD25) while keeping `--target` ergonomic and documented.
+   Replace the fixed `OVERHEAD_MB=200` subtraction with measured/estimated
+   per-component overhead.
+4. **Size-correcting second pass:** deferred. Implement validation, a clear
+   estimated-vs-actual delta report, and warnings now; leave a hook for an
+   automatic follow-up pass later.
+5. **`.work` resume compatibility:** not required across versions. Resume
+   within the same version must keep working, but the state layout may
+   change.
 
 ## Goals
 
 1. Make BD50 → BD25 (or arbitrary target) sizing accurate and predictable.
 2. Reduce failure modes from the bash ↔ embedded-Python boundary.
-3. Keep the CLI/TUI behavior and resumability users rely on.
-4. Decide between targeted refactor vs. Rust rewrite based on evidence, not
-   guesswork.
+3. Keep CLI/TUI behavior and resumability users rely on.
+4. Keep the implementation in bash + Python.
 
 ## Current state (baseline)
 
@@ -43,8 +67,8 @@ Branch: `plan/budget-and-rewrite` (planning only, no functional changes yet)
   target unreachable.
 - **No "keep original if it fits"** check (BD-RB skips re-encoding when source
   already fits target).
-- **Audio is passthrough only** (TrueHD/PCM can consume many GB). BD-RB
-  re-encodes audio to configured bitrates by default.
+- **Audio passthrough only** (TrueHD/PCM can consume many GB), and the audio
+  bitrate flags are dead code.
 
 ## Reference notes from BD Rebuilder 0.62.16 docs
 
@@ -65,79 +89,51 @@ CHANGES.TXT) from the freeware distribution; design reference only.
   `FORCE_NOENCODE`, `QUICK_USE_QUALITY`, `AUTO_TWOPASSONLY`.
 - Not relevant: `alternate.txt` (MKV/MP4 presets), bundled Windows binaries.
 
-## Options
+## Plan
 
-### Option A — Targeted evolution (recommended first)
+### A1 — Extract Python into a package + tests
 
-Keep the bash entrypoint and resumable workflow, move the Python out of
-heredocs into a `bd_shrink/` package, and fix sizing.
+- Move the 12 heredocs into `bd_shrink/` modules (`mpls.py`, `probe.py`,
+  `classify.py`, `budget.py`, `encode.py`, `rebuild.py`) with mechanical
+  behavior preservation.
+- Add `pytest` suite:
+  - MPLS fixtures: IGS, BD-J, seamless branching, SubPath clips.
+  - Classify fixtures: menus/extras/orphans/alternate cuts.
+  - Budget fixtures: SD extras, multiple audio tracks, huge PGS, multi-clip,
+    movie-only, `--no-extras`, negative remaining space, 1 Mbps floor.
+- Keep the bash wrapper/CLI/TUI interface unchanged.
 
-1. **Extract Python into modules** with a small `python3 -m bd_shrink ...`
-   entrypoint (or keep per-phase CLI calls):
-   - `bd_shrink/mpls.py`, `probe.py`, `classify.py`, `budget.py`, `encode.py`,
-     `rebuild.py`
-   - No behavior change at first; purely mechanical extraction.
-2. **Add test suite** (`pytest` + `unittest`):
-   - MPLS fixtures: IGS, BD-J, seamless branching, SubPath clips.
-   - Classify fixtures: menus/extras/orphans/alternate cuts.
-   - Budget fixtures: SD extras, multiple audio tracks, huge PGS, multi-clip,
-     movie-only, `--no-extras`, negative remaining space, 1 Mbps floor.
-3. **Redesign budget in two stages**:
-   - *Pre-budget (dry-run)*: estimates for menus/extras/audio/subs with an
-     explicit estimate table and confidence/warnings.
-   - *Final budget (before main encode)*: measure real bytes already on disk:
-     encoded extras video/audio/subs, extracted main audio, extracted PGS
-     subs, copied menu/orphan clips, measured per-clip remux overhead; then
-     `main_video_bitrate = f(target − measured_other_bytes)`.
-4. **Extras sizing** — pick one:
-   - Encode extras first, measure actual bytes, then allocate main (simplest,
-     uses existing phase order).
-   - Or sample-based CRF prediction (`SAMPLE_SIZE`/`SAMPLE_GROUP`) for
-     dry-run estimates; correct with a second pass if >2% over.
-   - Make `--extras-crf`, `--extras-scale`, `--extras-audio` actually affect
-     the estimate/preview.
-5. **Main audio/subtitles**: sum per-clip extracted file sizes (not
-   first-clip × duration). Account for clip trims (`in_time`/`out_time`) in
-   duration if they differ from full clip length.
-6. **Margins/overhead**: replace fixed 200 MB with measured/estimated mux
-   overhead; make safety margin configurable; warn on infeasible target and
-   on bitrate floor; report estimated vs actual final size delta.
-7. **Keep-original-if-fits** check + optional `--fixed-bitrate` / `--fixed-crf`
-   test hooks.
-8. **Optional audio re-encode mode** (biggest size lever; matches BD-RB
-   behavior): off by default to preserve current passthrough semantics.
+### A2 — Budget redesign (two-stage, measured)
 
-### Option B — Rust rewrite
+- **Pre-budget (dry-run):** estimate menus, extras, audio, subtitles with an
+  explicit estimate table and warnings. Wire `--extras-crf` /
+  `--extras-scale` / `--extras-audio` into estimates.
+- **Final budget (before main encode):** use real bytes already on disk:
+  encoded extras video/audio/subs, extracted main audio, extracted PGS
+  subs, copied menu/orphan clips, measured per-clip remux overhead; then
+  `main_video_bitrate = f(target − measured_other_bytes)`.
+- **Extras sizing:** encode extras first, measure actual bytes, allocate the
+  remainder to main. (Optional later: sample-based CRF prediction for
+  dry-run previews.)
+- **Main audio/subtitles:** sum per-clip extracted sizes; account for
+  `in_time`/`out_time` trims where they differ from full clip length.
+- **Overhead/margins:** measured/estimated per-track mux overhead; configurable
+  safety margin; warn on infeasible target and bitrate floor; report
+  estimated vs actual final size delta.
+- **Target units:** bytes/MiB internally; default aligns with BD-RB
+  `23500 MiB`; document `--target` units clearly.
+- Add "keep original if it fits" check and test hooks
+  (`--fixed-bitrate` / `--fixed-crf`).
 
-Only if a single typed binary, no bash+python runtime, stronger testing, and
-easier long-term maintenance outweigh rewrite cost.
+### A3 — Audio re-encode (opt-in) and polish
 
-- Workspace: `bd-shrink-core` (library: mpls, probe, classify, budget, state)
-  + `bd-shrink` (clap CLI, optional ratatui/indicatif TUI).
-- External commands remain external (ffmpeg, tsMuxeR, ISO/burn tools).
-  Keep `systemd-run` wrapper or replace with resumable state machine.
-- Incremental migration path (do not big-bang):
-  1. Rust crate for MPLS parser + JSON CLI; parity tests against Python
-     fixtures on real `.mpls` files.
-  2. Rust budget engine + golden tests; called from bash as `bd-budget`
-     while the rest stays as-is.
-  3. Port classify → inventory → encode orchestration → rebuild → TUI.
-  4. Retire Python heredocs and eventually the bash wrapper.
-- Risks: duplicate logic during transition, resumability/state parity,
-  `.work` compatibility, TUI rewrite, more code for same external-tool glue.
-
-## Recommended sequence
-
-1. **Branch A1**: extract Python into `bd_shrink/` package + add pytest with
-   existing-behavior tests (MPLS parser, classify, budget).
-2. **Branch A2**: two-stage budget redesign + measured sizing + flags wiring +
-   warnings; validate with dry-run on real discs and a synthetic short encode.
-3. **Branch A3**: optional extras CRF prediction / size-correcting second pass,
-   keep-original-if-fits, optional audio re-encode.
-4. **Decision point**: after A1–A3, evaluate whether a Rust port of the core
-   (`mpls` + `budget`) is still worth it. If yes, start with the standalone
-   Rust budget/MPLS crate (Option B step 1–2), keeping the working pipeline
-   intact.
+- Add `--reencode-audio` / `--audio-mode` using `--main-audio`,
+  `--commentary-ab`, `--extras-ab`.
+- Budget uses exact target bitrates in re-encode mode; passthrough uses
+  measured sizes.
+- Validate output size report and warnings; leave hook for size-correcting
+  second pass (deferred).
+- Evaluate whether re-encoding should become the default.
 
 ## Test/verification plan
 
@@ -148,14 +144,6 @@ easier long-term maintenance outweigh rewrite cost.
   surgical cases; no regression on ISO/burn flags.
 - Keep old vs new budget output side-by-side during rollout.
 
-## Open questions
+## Next step
 
-1. Prefer Option A (Python-first accuracy) or jump to Rust core early?
-2. Is audio passthrough a hard requirement, or is optional audio re-encode
-   (BD-RB-style, 640k AC3 / 128k commentary) acceptable as opt-in?
-3. Exact target semantics: `--target 23` today means 23 GiB; BD-RB BD25 is
-   23,500 MB. Keep current default or align/allow explicit units?
-4. Should out-of-spec output trigger an automatic size-correcting re-encode
-   (time cost) or only a warning?
-5. How much do we preserve `.work` layout / resume compatibility across
-   versions?
+Start A1 on a branch off `main` (e.g., `refactor/python-package`), then A2.
