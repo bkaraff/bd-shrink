@@ -44,7 +44,7 @@ python3 -m unittest discover -s tests -v
 
 ## Architecture
 
-Python logic lives in `bd_shrink/` (`mpls.py`, `probe.py`, `classify.py`, `budget.py`, `precompute.py`, `encode.py`), invoked as standalone scripts by `bd_shrink.sh` (which resolves `SCRIPT_DIR`/`PY_PKG_DIR` from `BASH_SOURCE[0]`). Modules use only the Python stdlib and are covered by `tests/` (unittest). The bash driver is `bd_shrink.sh`, shebang `#!/usr/bin/env bash`, `set -euo pipefail` + `trap ... ERR`; the bash `ERR` trap and `set -e` apply only to the surrounding shell, not inside Python.
+Python logic lives in `bd_shrink/` (`mpls.py`, `probe.py`, `classify.py`, `budget.py`, `precompute.py`, `encode.py`), invoked as standalone scripts by `bd_shrink.sh` (which resolves `SCRIPT_DIR`/`PY_PKG_DIR` via `readlink -f` on `BASH_SOURCE[0]`). The `bd_shrink/` directory must stay next to `bd_shrink.sh` (symlink invocations work; standalone copies fail early in `check_deps`). Modules use only the Python stdlib and are covered by `tests/` (unittest). The bash driver is `bd_shrink.sh`, shebang `#!/usr/bin/env bash`, `set -euo pipefail` + `trap ... ERR`; the bash `ERR` trap and `set -e` apply only to the surrounding shell, not inside Python.
 
 Phases:
 

@@ -4,7 +4,9 @@ Shrink BD50 Blu-ray backups to BD25 (or any target size) on Linux — preserving
 
 A Linux-native alternative to BD Rebuilder that uses `ffmpeg` + `tsMuxeR` to re-encode Blu-ray content while keeping the original structure intact.
 
-**Requires bash**. All encoding runs in a single resumable Python process.
+**Requires bash** and **python3** (stdlib only). All encoding runs in a single resumable Python process.
+
+**Layout requirement:** the Python package directory `bd_shrink/` must remain next to `bd_shrink.sh`. Run it from a repository checkout (or symlink `bd_shrink.sh` into `PATH`) — copying just `bd_shrink.sh` to another directory will not work.
 
 ## Quick Start
 
@@ -130,7 +132,7 @@ CERTIFICATE/
 | `ffmpeg` / `ffprobe` | Encoding, stream probing, extraction |
 | `tsMuxeR` | Blu-ray structure authoring (v2.7.0+) |
 | `bc` | Math calculations |
-| `python3` | MPLS binary parsing, data processing |
+| `python3` | `bd_shrink/` Python package (MPLS parsing, budget, encoding) |
 | `systemd-run` | Transient service management (part of systemd) |
 | `libbluray-utils` | `bd_info` / `bd_list_titles` (optional) |
 | `growisofs` (from `dvd+rw-tools`) | BD-R burning with UDF bridge (optional, `--burn`) |

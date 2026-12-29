@@ -8,6 +8,18 @@ Run this first — it prints which tools are missing and the exact commands to i
 ./bd_shrink.sh --install-deps
 ```
 
+## Running from a Checkout
+
+`bd_shrink.sh` calls Python modules in the `bd_shrink/` directory, which must stay next to the script. Keep the repository layout intact.
+
+If you want to run it from `PATH`, create a symlink to `bd_shrink.sh` (symlinks are resolved to the real script location):
+
+```bash
+sudo ln -s "$(realpath bd_shrink.sh)" /usr/local/bin/bd_shrink.sh
+```
+
+Copying only `bd_shrink.sh` into another directory is not supported — it will stop with an error about the missing Python package directory.
+
 ## Required Tools
 
 | Tool | Where to get it | Check |

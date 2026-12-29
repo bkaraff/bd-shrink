@@ -4,7 +4,7 @@ shopt -s nullglob
 
 VERSION="0.2.0"
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 PY_PKG_DIR="$SCRIPT_DIR/bd_shrink"
 
 # ─── defaults ────────────────────────────────────────────────────────────────
@@ -568,6 +568,9 @@ show_install_deps() {
 }
 
 check_deps() {
+    if [[ ! -d "$PY_PKG_DIR" || ! -f "$PY_PKG_DIR/mpls.py" ]]; then
+        die "Python package directory missing: $PY_PKG_DIR — keep bd_shrink/ next to bd_shrink.sh (or invoke via a symlink to it)"
+    fi
     local missing=()
     for cmd in ffmpeg ffprobe tsMuxeR bc python3; do
         command -v "$cmd" &>/dev/null || missing+=("$cmd")

@@ -72,8 +72,10 @@ Branch: `plan/budget-and-rewrite` (planning only, no functional changes yet)
 
 ## Reference notes from BD Rebuilder 0.62.16 docs
 
-Extracted to `/tmp/opencode/bdreb_docs/` (README.TXT, HIDDENOPTS.TXT,
-CHANGES.TXT) from the freeware distribution; design reference only.
+From the BD Rebuilder 0.62.16 freeware archive (`BD-RBV06216.zip`, linked from
+https://forum.doom9.org/showthread.php?t=143716; mirror
+https://jammernhilftnichts.de/jdobbs/BD-RBV06216.zip): `README.TXT`,
+`HIDDENOPTS.TXT`, and `CHANGES.TXT`. Design reference only.
 
 - Target size defaults: `BD25_SIZE=23500` (MB), `BD50_SIZE=47366`,
   `BD9_SIZE=8032`, `BD5_SIZE=4469`.
