@@ -46,9 +46,9 @@ def precompute(inventory_file, budget_file, classify_file, work_dir, clips_dir):
 
     # --- Phase 4: budget values ---
     with open(os.path.join(work_dir, '.budget_values.txt'), 'w', encoding='utf-8') as f:
-        # Cap maxrate/bufsize at BD-compatible peaks to avoid encoder rejects on tiny sources
-        maxrate = min(int(base * 1.1), 40000000)
-        bufsize = min(int(base * 1.5), 30000000)
+        # Pre-budget values; encode.py rewrites this file after final measurement.
+        maxrate = int(budget.get('main_maxrate', min(int(base * 1.1), 40000000)))
+        bufsize = int(budget.get('main_bufsize', min(int(base * 1.5), 30000000)))
         f.write(f'{base}\n{maxrate}\n{bufsize}\n')
 
     # --- Phase 4: extras clips ---

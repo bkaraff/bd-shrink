@@ -106,7 +106,12 @@ CERTIFICATE/
   -s, --source DIR       Source BDMV folder (must contain index.bdmv)
   -o, --output DIR       Output directory (auto-creates source-named
                            subfolder when pointed at a parent directory)
-  -t, --target NUM       Target size in GB (default: 23 for BD25)
+  -t, --target GIB       Target size in GiB, decimals allowed
+                           (default: 22.95 GiB / 23500 MiB for BD25)
+  --safety-margin PCT    Safety margin as % of target (default: 2)
+  --overhead-mb MB       Fixed overhead in MiB (default: auto/32)
+  --fixed-bitrate KBPS   Force main video bitrate (bypasses budget)
+  --fixed-crf NUM        Force main video CRF encode (target not enforced)
   --movie-only           Movie-only backup (no menus, fresh BD author)
   --iso                  Output ISO instead of BDMV folder
   --burn                  Burn output to BD-R after validation
@@ -146,8 +151,10 @@ See [INSTALL.md](INSTALL.md) for setup instructions, or run `./bd_shrink.sh --in
 
 1. **Inventory** — Parse all `.mpls` playlists, probe every `.m2ts` with `ffprobe`
 2. **Classify** — Identify main movie (longest HD playlist), extras, and menu clips
-3. **Budget** — Calculate available space and optimal video bitrate
-4. **Encode** — Extras at 720p CRF, main movie two-pass VBR with BD-compatible x264 flags
+3. **Budget** — Pre-encode estimate for dry-run; final main bitrate is
+   recalculated from measured extras/audio/subtitle sizes after extraction
+4. **Encode** — Extras at 720p CRF, main movie two-pass VBR with BD-compatible x264 flags;
+   original main video is copied untouched if it already fits the target
 5. **Rebuild** — Either surgical replacement (keep menus) or fresh `tsMuxeR` authoring
 6. **Validate** — Check size, verify playlist/CLIP/M2TS chain
 

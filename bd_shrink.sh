@@ -8,7 +8,10 @@ SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 PY_PKG_DIR="$SCRIPT_DIR/bd_shrink"
 
 # ─── defaults ────────────────────────────────────────────────────────────────
-TARGET_GB=23
+TARGET_GIB=""
+SAFETY_MARGIN="2"
+FIXED_BITRATE=""
+FIXED_CRF=""
 EXTRAS_SCALE="1280:720"
 EXTRAS_AUDIO_BITRATE="128k"
 EXTRAS_CRF=22
@@ -16,7 +19,7 @@ MAIN_PRESET="slow"
 MAIN_AUDIO_BITRATE="640k"
 COMMENTARY_AUDIO_BITRATE="128k"
 MAIN_PASSES=2
-OVERHEAD_MB=200
+OVERHEAD_MB=""
 DRY_RUN=false
 FORCE=false
 KEEP_ONE=false
@@ -135,7 +138,11 @@ Required:
   -o, --output DIR       Output directory (must not exist unless -f)
 
 Options:
-  -t, --target NUM       Target size in GB (default: 23 for BD25)
+  -t, --target GIB       Target size in GiB, decimals allowed (default: 22.95 GiB / 23500 MiB for BD25)
+  --safety-margin PCT    Safety margin as % of target (default: 2)
+  --overhead-mb MB       Fixed overhead in MiB (default: auto/32)
+  --fixed-bitrate KBPS   Force main video bitrate (e.g. 15000 or 15000k; bypasses budget)
+  --fixed-crf NUM        Force main video CRF encode (size target not enforced)
   --no-extras            Skip extras entirely (movie-only backup)
   --keep-one             Only keep the longest movie playlist
   --extras-scale WxH     Extras downscale resolution (default: 1280:720)
@@ -662,7 +669,11 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -s|--source)       SOURCE="$2"; shift 2 ;;
         -o|--output)       OUTPUT="$2"; shift 2 ;;
-        -t|--target)       TARGET_GB="$2"; shift 2 ;;
+        -t|--target)       TARGET_GIB="$2"; shift 2 ;;
+        --safety-margin)   SAFETY_MARGIN="$2"; shift 2 ;;
+        --overhead-mb)     OVERHEAD_MB="$2"; shift 2 ;;
+        --fixed-bitrate)   FIXED_BITRATE="$2"; shift 2 ;;
+        --fixed-crf)       FIXED_CRF="$2"; shift 2 ;;
         --no-extras)       NO_EXTRAS=true; shift ;;
         --keep-one)        KEEP_ONE=true; shift ;;
         --extras-scale)    EXTRAS_SCALE="$2"; shift 2 ;;
@@ -698,9 +709,29 @@ done
 # Validate codec
 [[ "$CODEC" =~ ^(h264|hevc)$ ]] || die "Invalid --codec $CODEC — use h264 or hevc"
 
-# Validate target GB (must be at least 1 GB to avoid nonsensical budgets)
-[[ "$TARGET_GB" =~ ^[0-9]+$ ]] || die "Invalid --target $TARGET_GB — must be a positive integer (GB)"
-[[ "$TARGET_GB" -ge 1 ]] || die "Invalid --target $TARGET_GB — must be at least 1 GB"
+# Validate target GiB (must be at least 1 GiB to avoid nonsensical budgets)
+if [[ -n "$TARGET_GIB" ]]; then
+    [[ "$TARGET_GIB" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "Invalid --target $TARGET_GIB — must be a positive number (GiB)"
+    awk -v t="$TARGET_GIB" 'BEGIN { exit !(t >= 1) }' || die "Invalid --target $TARGET_GIB — must be at least 1 GiB"
+fi
+
+# Validate safety margin percentage
+[[ "$SAFETY_MARGIN" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "Invalid --safety-margin $SAFETY_MARGIN — must be a percentage (0-20)"
+awk -v m="$SAFETY_MARGIN" 'BEGIN { exit !(m >= 0 && m <= 20) }' || die "Invalid --safety-margin $SAFETY_MARGIN — must be between 0 and 20"
+
+# Validate optional fixed overhead
+if [[ -n "$OVERHEAD_MB" ]]; then
+    [[ "$OVERHEAD_MB" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "Invalid --overhead-mb $OVERHEAD_MB — must be a non-negative number (MiB)"
+fi
+
+# Validate fixed bitrate/CRF overrides
+if [[ -n "$FIXED_BITRATE" ]]; then
+    [[ "$FIXED_BITRATE" =~ ^[1-9][0-9]*k?$ ]] || die "Invalid --fixed-bitrate $FIXED_BITRATE — use kbps, e.g. 15000 or 15000k"
+fi
+if [[ -n "$FIXED_CRF" ]]; then
+    [[ "$FIXED_CRF" =~ ^[0-9]+$ ]] || die "Invalid --fixed-crf $FIXED_CRF — must be an integer 0-51"
+    [[ "$FIXED_CRF" -le 51 ]] || die "Invalid --fixed-crf $FIXED_CRF — must be an integer 0-51"
+fi
 
 # Validate audio bitrate arguments
 [[ "$MAIN_AUDIO_BITRATE" =~ ^[0-9]+k?$ ]] || die "Invalid --main-audio $MAIN_AUDIO_BITRATE — use format: 640k or 640"
@@ -960,16 +991,34 @@ log "Menus: ${#MENU_PLAYLISTS[@]} playlist(s) + ${orphan_count} orphan clips"
 log "Phase 3: Calculating space budget..."
 
 BUDGET_FILE="$WORK_DIR/budget.json"
-python3 "$PY_PKG_DIR/budget.py" budget "$INVENTORY_FILE" "$CLASSIFY_FILE" "$TARGET_GB" "$OVERHEAD_MB" "$EXTRAS_SCALE" "$PY_MOVIE_ONLY" "$PY_NO_EXTRAS" "$EXTRAS_AUDIO_BITRATE" "$MAIN_AUDIO_BITRATE" "$COMMENTARY_AUDIO_BITRATE" > "$BUDGET_FILE"
+BUDGET_ARGS=(
+    --extras-scale "$EXTRAS_SCALE"
+    --extras-crf "$EXTRAS_CRF"
+    --safety-margin "$SAFETY_MARGIN"
+    --extras-ab "$EXTRAS_AUDIO_BITRATE"
+    --main-audio "$MAIN_AUDIO_BITRATE"
+    --commentary-ab "$COMMENTARY_AUDIO_BITRATE"
+)
+if [[ -n "$TARGET_GIB" ]]; then
+    BUDGET_ARGS+=(--target-gib "$TARGET_GIB")
+else
+    BUDGET_ARGS+=(--target-mib 23500)
+fi
+if [[ -n "$OVERHEAD_MB" ]]; then
+    BUDGET_ARGS+=(--overhead-mb "$OVERHEAD_MB")
+fi
+if [[ -n "$FIXED_BITRATE" ]]; then
+    BUDGET_ARGS+=(--fixed-bitrate "$FIXED_BITRATE")
+fi
+if [[ -n "$FIXED_CRF" ]]; then
+    BUDGET_ARGS+=(--fixed-crf "$FIXED_CRF")
+fi
+$MOVIE_ONLY && BUDGET_ARGS+=(--movie-only)
+$NO_EXTRAS && BUDGET_ARGS+=(--no-extras)
+python3 "$PY_PKG_DIR/budget.py" budget "$INVENTORY_FILE" "$CLASSIFY_FILE" "${BUDGET_ARGS[@]}" > "$BUDGET_FILE"
 
 log "Budget summary:"
 python3 "$PY_PKG_DIR/budget.py" summary "$BUDGET_FILE" 2>/dev/null
-
-# Warn if available space is negative (menus + extras exceed target)
-if (( $(python3 "$PY_PKG_DIR/budget.py" available "$BUDGET_FILE") < 0 )); then
-    warn "Available space is negative: menus + estimated extras exceed target GB."
-    warn "Output may exceed the target size. Consider a larger target (--target) or --no-extras."
-fi
 
 if $DRY_RUN; then
     log "Dry run complete. Summary above."
@@ -1037,12 +1086,11 @@ if [[ -n "$EXTRAS_CLIPS" ]] && ! $NO_EXTRAS && ! $MOVIE_ONLY; then
     log "Encoding extras..."
 fi
 
-# Encode main movie (two-pass VBR)
+# Main video bitrate is finalized in encode.py after extras/audio/subtitles are measured.
 if [[ -n "$MAIN_CLIPS" ]]; then
-    log "Encoding main movie..."
     # Trim trailing newline from clip list
     MAIN_CLIPS="${MAIN_CLIPS%$'\n'}"
-    log "  Bitrate: $(python3 "$PY_PKG_DIR/budget.py" mbps "$MAIN_BITRATE") Mbps, preset: $MAIN_PRESET, ${MAIN_PASSES}-pass VBR"
+    log "Encoding extras/audio/subtitles, then main video..."
 fi
 
 # Run ALL encoding in a single Python process.
@@ -1447,23 +1495,13 @@ if [[ -d "$DST" ]] && [[ -d "$DST/BDMV" ]]; then
     fi
 fi
 
-# Final output size check
+# Final output size report vs target/estimated size
 if $OUTPUT_ISO && [[ -f "$ISO_OUT" ]]; then
-    # For ISO, check the actual ISO file size
     output_bytes=$(du -sb "$ISO_OUT" | cut -f1)
-    oversized=$(echo "$output_bytes > $TARGET_GB * 1073741824" | bc)
-    if [[ "$oversized" -eq 1 ]]; then
-        output_gb=$(echo "scale=2; $output_bytes / 1073741824" | bc)
-        warn "ISO file size (${output_gb} GB) exceeds target (${TARGET_GB} GB)"
-    fi
+    python3 "$PY_PKG_DIR/budget.py" report "$BUDGET_FILE" "$output_bytes"
 elif [[ -e "$DST" ]]; then
-    # For BDMV folder, check the folder size
     output_bytes=$(du -sb "$DST" | cut -f1)
-    oversized=$(echo "$output_bytes > $TARGET_GB * 1073741824" | bc)
-    if [[ "$oversized" -eq 1 ]]; then
-        output_gb=$(echo "scale=2; $output_bytes / 1073741824" | bc)
-        warn "Output size (${output_gb} GB) exceeds target (${TARGET_GB} GB)"
-    fi
+    python3 "$PY_PKG_DIR/budget.py" report "$BUDGET_FILE" "$output_bytes"
 fi
 
 # ─── Burn ──────────────────────────────────────────────────────────────────────

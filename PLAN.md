@@ -152,4 +152,19 @@ https://jammernhilftnichts.de/jdobbs/BD-RBV06216.zip): `README.TXT`,
   modules, unittest suite in `tests/` (including an ffmpeg MKV dry-run smoke
   test), and a pre-existing unbound-defaults bug found by the smoke test fixed
   (`COMMENTARY_AUDIO_BITRATE`, `BURN_SPEED`, `OVERRIDE_*`).
-- **Next:** A2 budget redesign (two-stage measured budget).
+- **A2 complete** on `refactor/python-package`:
+  - Target math in MiB, default 23500 MiB (BD-RB BD25), `--target` GiB decimals
+  - Defaults: 2% safety margin, 3% M2TS mux overhead, 32 MiB fixed overhead
+  - `--extras-crf` / `--extras-scale` wired into extras estimates; pre-budget
+    summary shows target/margin/overhead/menus/extras/audio/subs/bitrate and
+    warnings
+  - Two-stage final budget: `encode.py` encodes extras, extracts main
+    audio/subs, measures actual files, calls `finalize_budget`, writes final
+    `budget.json`/`.budget_values.txt`, then encodes main
+  - Keep-original-if-fits for main video in surgical mode; movie-only disabled
+  - `--fixed-bitrate` / `--fixed-crf` overrides; Phase 6 reports actual vs
+    target/estimated size
+  - Trim note: encoder encodes full clip files, so movie-only duration uses
+    the first playlist's clip durations (not playlists' trimmed duration)
+  - `--extras-ab` remains passthrough until A3 audio re-encode
+- **Next:** A3 opt-in audio re-encode + polish.

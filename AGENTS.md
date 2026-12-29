@@ -50,8 +50,8 @@ Phases:
 
 1. **Inventory** — parse `.mpls`, probe `.m2ts` via ffprobe → `inventory.json`
 2. **Classify** — largest HD playlist(s) = main movie; rest = extras/menus → `classify.json`
-3. **Budget** — target bitrate for main movie after accounting for menus + estimated extras → `budget.json`
-4. **Encode** — extras at 720p CRF; main movie single-pass or two-pass VBR depending on speed profile
+3. **Budget (pre)** — dry-run estimate: target in MiB (default 23500), safety margin, fixed + mux overhead, menus/orphans, extras (scaled by CRF/scale), main audio/subtitle estimates → `budget.json`
+4. **Encode** — encode extras + extract main audio/subtitles; measure actual files and re-finalize `budget.json`/`.budget_values.txt` (`budget.finalize_budget`), then encode main video (single/two-pass VBR, or CRF with `--fixed-crf`). If original main clips fit the measured remaining budget (surgical mode), skip main re-encode and copy originals. Then rebuild.
 5. **Rebuild** — surgical (replace M2TS in place, keep menus) or fresh `tsMuxeR` authoring (`--movie-only`)
 6. **Validate** — file/CLPI checks
 
@@ -72,6 +72,12 @@ Phases:
 
 - `--movie-only` implies `--keep-one`
 - `--no-extras` skips extras encoding but keeps menus (surgical only)
+- `--target` is in GiB (decimals allowed); default is 23500 MiB (BD-RB BD25), not 23 GiB
+- Budget math (`bd_shrink/budget.py`): 2% default safety margin, 3% M2TS mux overhead, 32 MiB fixed overhead; override with `--safety-margin`, `--overhead-mb`
+- `encode.py` rewrites `budget.json` and `.budget_values.txt` after stage 1; `precompute.py` only writes pre-budget values
+- `--fixed-bitrate` / `--fixed-crf` override main video sizing (fixed CRF bypasses target enforcement)
+- Keep-original-if-fits applies to the main video in surgical mode (original main clips fit remaining budget after measured extras/menus → copy instead of encode; skipped for movie-only and fixed overrides)
+- `--extras-ab` / `--main-audio` / `--commentary-ab` are accepted for the upcoming opt-in audio re-encode (A3); current audio is passthrough.
 - `-f` is checked **before** dry-run exit — needed even with `-n` if output exists
 - `--iso` creates an ISO; `--burn --iso` also creates one and then burns from it
 - `--nice` with no argument defaults to `N=19`; valid range 0–19. Applied via `systemd-run --property=Nice` for the bash `run_ff` and `nice -n` for encoder subprocesses inside the Phase 4 Python process.

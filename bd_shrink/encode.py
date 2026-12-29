@@ -6,6 +6,16 @@ import os
 import subprocess
 import sys
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from bd_shrink.budget import (
+    finalize_budget,
+    format_summary,
+    main_original_fits_budget,
+)
+
 
 def audio_ext(codec):
     """Return file extension for an audio codec (tsMuxeR-compatible)."""
@@ -26,6 +36,41 @@ def sub_format(codec):
     if codec in ('subrip', 'srt', 'text'):
         return None  # no -f needed for SRT text
     return 'sup'
+
+
+def _glob_size(pattern):
+    return sum(os.path.getsize(p) for p in glob.glob(pattern) if os.path.isfile(p))
+
+
+def measure_encoded_files(encode_dir, clip_ids, include_video=True):
+    """Sum sizes of extracted/encoded elementary files for the given clips."""
+    total = 0
+    for cid in clip_ids:
+        base = os.path.join(encode_dir, cid)
+        if include_video:
+            total += _glob_size(base + '_video.*')
+        total += _glob_size(base + '_audio_*')
+        total += _glob_size(base + '_sub_*')
+    return total
+
+
+def measure_stage_outputs(encode_dir, extras_clips, main_clips,
+                          movie_only=False, no_extras=False):
+    """Measure encoded extras and extracted main audio/subtitle files."""
+    extras_elem = 0
+    if not movie_only and not no_extras:
+        extras_elem = measure_encoded_files(encode_dir, extras_clips, include_video=True)
+    main_audio = 0
+    main_sub = 0
+    for cid in main_clips:
+        base = os.path.join(encode_dir, cid)
+        main_audio += _glob_size(base + '_audio_*')
+        main_sub += _glob_size(base + '_sub_*')
+    return {
+        'extras_encoded_elementary_bytes': extras_elem,
+        'main_audio_bytes': main_audio,
+        'main_sub_bytes': main_sub,
+    }
 
 
 def main(argv=None):
@@ -83,7 +128,7 @@ def main(argv=None):
                 if s.get('codec_type') == 'subtitle':
                     subs.append(s.get('codec_name', '?'))
             return subs
-        except:
+        except Exception:
             return []
 
     def get_audio_codecs(clip):
@@ -99,7 +144,7 @@ def main(argv=None):
                 if s.get('codec_type') == 'audio':
                     codecs.append(s.get('codec_name', '?'))
             return codecs
-        except:
+        except Exception:
             return []
 
     def run_ff(cmd, out_file=None, pass_log_base=None):
@@ -127,6 +172,59 @@ def main(argv=None):
             sys.stderr.write('  ffmpeg exception: {}\n'.format(e))
             return False
 
+    def extract_audio(clip, src, src_aud):
+        audio_tracks = 0
+        if src_aud > 0:
+            audio_codecs = get_audio_codecs(clip)
+            audio_args = ['ffmpeg', '-y', '-v', 'error', '-fflags', '+genpts', '-i', src]
+            actual_audio_idx = 0
+            track_exts = []
+            for ai in range(src_aud):
+                acodec = audio_codecs[ai] if ai < len(audio_codecs) else '?'
+                if acodec in ('mp3', 'mp3float', 'mp2', 'mp2float'):
+                    sys.stderr.write('    skipping MPEG audio track {}\n'.format(ai))
+                    continue
+                ext = audio_ext(acodec)
+                track_exts.append(ext)
+                out_path = os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, actual_audio_idx, ext))
+                audio_args += ['-map', '0:a:{}'.format(ai), '-c:a', 'copy']
+                if acodec in ('truehd',):
+                    audio_args += ['-f', 'truehd']
+                audio_args += [out_path]
+                actual_audio_idx += 1
+            first_audio = os.path.join(encode_dir, '{}_audio_0{}'.format(clip, track_exts[0])) if track_exts else None
+            if actual_audio_idx > 0 and run_ff(audio_args, out_file=first_audio):
+                audio_tracks = actual_audio_idx
+                for ai in range(actual_audio_idx):
+                    ext = track_exts[ai]
+                    if not os.path.isfile(os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, ai, ext))):
+                        audio_tracks = 0
+                        break
+        return audio_tracks
+
+    def extract_subtitles(clip, src, src_sub):
+        sub_tracks = 0
+        if src_sub > 0:
+            sub_codecs = get_sub_codecs(clip)
+            sb_args = ['ffmpeg', '-y', '-v', 'error', '-i', src]
+            actual_sub_idx = 0
+            for si in range(src_sub):
+                scodec = sub_codecs[si] if si < len(sub_codecs) else 'hdmv_pgs'
+                # Skip non-BD-compatible subtitle codecs (DVD/VobSub, etc.)
+                if scodec in ('dvd_subtitle', 'dvdsub', 'dvd_sub', 'dvd'):
+                    continue
+                ext = sub_ext(scodec)
+                fmt = sub_format(scodec)
+                sb_args += ['-map', '0:s:{}'.format(si), '-c', 'copy']
+                if fmt:
+                    sb_args += ['-f', fmt]
+                sb_args += [os.path.join(encode_dir, '{}_sub_{}.{}'.format(clip, actual_sub_idx, ext))]
+                actual_sub_idx += 1
+            if len(sb_args) > 6:  # have subtitle mappings beyond initial ffmpeg args
+                if run_ff(sb_args):
+                    sub_tracks = actual_sub_idx
+        return sub_tracks
+
     # Parse clip lists
     extras_clips = [c.strip() for c in extras_clips_str.split('\n') if c.strip()]
     main_clips = [c.strip() for c in main_clips_str.split('\n') if c.strip()]
@@ -136,18 +234,20 @@ def main(argv=None):
     with open('{}/.clip_precompute.txt'.format(work_dir), encoding='utf-8') as f:
         for line in f:
             line = line.strip()
-            if not line: continue
+            if not line:
+                continue
             parts = line.split('|')
-            clip_data[parts[0]] = {'aud': int(parts[1]), 'sub': int(parts[2]), 'h': int(parts[3]), 'w': int(parts[4])}
+            clip_data[parts[0]] = {'aud': int(parts[1]), 'sub': int(parts[2]),
+                                   'h': int(parts[3]), 'w': int(parts[4])}
 
-    # --- Encode extras ---
+    # --- Stage 1: encode extras ---
     total_clips = len(extras_clips) + len(main_clips)
     clip_idx = 0
     if not no_extras and not movie_only:
         for i, clip in enumerate(extras_clips):
             src = clip_source(clip)
             out_video = os.path.join(encode_dir, '{}_video.{}'.format(clip, video_ext))
-            cd = clip_data.get(clip, {'aud':0, 'sub':0, 'h':1080})
+            cd = clip_data.get(clip, {'aud': 0, 'sub': 0, 'h': 1080})
             src_aud, src_sub, src_height = cd['aud'], cd['sub'], cd['h']
 
             if src_height == 0:
@@ -157,57 +257,8 @@ def main(argv=None):
             clip_idx += 1
             sys.stderr.write('  [{}/{}] Extra: {}.m2ts\n'.format(clip_idx, total_clips, clip))
 
-            # Audio extraction (passthrough — stream-copy all non-MPEG tracks)
-            audio_tracks = 0
-            if src_aud > 0:
-                audio_codecs = get_audio_codecs(clip)
-                audio_args = ['ffmpeg', '-y', '-v', 'error', '-fflags', '+genpts', '-i', src]
-                actual_audio_idx = 0
-                track_exts = []
-                for ai in range(src_aud):
-                    codec = audio_codecs[ai] if ai < len(audio_codecs) else '?'
-                    if codec in ('mp3', 'mp3float', 'mp2', 'mp2float'):
-                        sys.stderr.write('    skipping MPEG audio track {}\n'.format(ai))
-                        continue
-                    ext = audio_ext(codec)
-                    track_exts.append(ext)
-                    out_path = os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, actual_audio_idx, ext))
-                    audio_args += ['-map', '0:a:{}'.format(ai), '-c:a', 'copy']
-                    if codec in ('truehd',):
-                        audio_args += ['-f', 'truehd']
-                    audio_args += [out_path]
-                    actual_audio_idx += 1
-                first_audio = os.path.join(encode_dir, '{}_audio_0{}'.format(clip, track_exts[0])) if track_exts else None
-                if actual_audio_idx > 0 and run_ff(audio_args, out_file=first_audio):
-                    audio_tracks = actual_audio_idx
-                    for ai in range(actual_audio_idx):
-                        ext = track_exts[ai]
-                        if not os.path.isfile(os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, ai, ext))):
-                            audio_tracks = 0
-                            break
-
-            # Subtitle extraction
-            sub_tracks = 0
-            if src_sub > 0:
-                sub_codecs = get_sub_codecs(clip)
-                sb_args = ['ffmpeg', '-y', '-v', 'error', '-i', src]
-                actual_sub_idx = 0
-                for si in range(src_sub):
-                    codec = sub_codecs[si] if si < len(sub_codecs) else 'hdmv_pgs'
-                    # Skip non-BD-compatible subtitle codecs (DVD/VobSub, etc.)
-                    if codec in ('dvd_subtitle', 'dvdsub', 'dvd_sub', 'dvd'):
-                        continue
-                    ext = sub_ext(codec)
-                    fmt = sub_format(codec)
-                    sb_args += ['-map', '0:s:{}'.format(si), '-c', 'copy']
-                    if fmt:
-                        sb_args += ['-f', fmt]
-                    sb_args += [os.path.join(encode_dir, '{}_sub_{}.{}'.format(clip, actual_sub_idx, ext))]
-                    actual_sub_idx += 1
-                if len(sb_args) > 6:  # have subtitle mappings beyond initial ['ffmpeg', '-y', '-v', 'error', '-i', src]
-                    if run_ff(sb_args):
-                        sub_tracks = actual_sub_idx
-
+            audio_tracks = extract_audio(clip, src, src_aud)
+            sub_tracks = extract_subtitles(clip, src, src_sub)
             if audio_tracks == 0:
                 sys.stderr.write('  (video-only)\n')
 
@@ -233,13 +284,32 @@ def main(argv=None):
             if os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
                 sys.stderr.write('    done ({} audio, {} subtitle)\n'.format(audio_tracks, sub_tracks))
 
-    # --- Encode main movie ---
-    if main_clips:
+    pre_budget_path = os.path.join(work_dir, 'budget.json')
+    classify_path = os.path.join(work_dir, 'classify.json')
+    with open(pre_budget_path, encoding='utf-8') as f:
+        pre_budget = json.load(f)
+    with open(inventory_file, encoding='utf-8') as f:
+        inventory = json.load(f)
+    with open(classify_path, encoding='utf-8') as f:
+        classify = json.load(f)
+
+    extras_measured = measure_stage_outputs(
+        encode_dir, extras_clips, [],
+        movie_only=movie_only, no_extras=no_extras)
+    keep_original_main = main_original_fits_budget(
+        pre_budget, inventory, classify,
+        extras_measured['extras_encoded_elementary_bytes'])
+    if keep_original_main:
+        sys.stderr.write(
+            '  Original main movie fits target — skipping main re-encode '
+            '(copying original clips).\n')
+
+    # --- Stage 1: extract main audio/subtitles (before final budget) ---
+    main_prepare = {}
+    if main_clips and not keep_original_main:
         for clip in main_clips:
             src = clip_source(clip)
-            out_video = os.path.join(encode_dir, '{}_video.{}'.format(clip, video_ext))
-            pass_log = os.path.join(work_dir, pass_prefix + '_{}.log'.format(clip))
-            cd = clip_data.get(clip, {'aud':0, 'sub':0, 'h':1080})
+            cd = clip_data.get(clip, {'aud': 0, 'sub': 0, 'h': 1080})
             src_aud, src_sub = cd['aud'], cd['sub']
 
             if cd['h'] == 0:
@@ -248,62 +318,90 @@ def main(argv=None):
 
             clip_idx += 1
             sys.stderr.write('  [{}/{}] Main: {}.m2ts\n'.format(clip_idx, total_clips, clip))
-
-            # Audio extraction (passthrough — stream-copy all non-MPEG tracks)
-            audio_tracks = 0
-            if src_aud > 0:
-                audio_codecs = get_audio_codecs(clip)
-                audio_args = ['ffmpeg', '-y', '-v', 'error', '-fflags', '+genpts', '-i', src]
-                actual_audio_idx = 0
-                track_exts = []
-                for ai in range(src_aud):
-                    codec = audio_codecs[ai] if ai < len(audio_codecs) else '?'
-                    if codec in ('mp3', 'mp3float', 'mp2', 'mp2float'):
-                        sys.stderr.write('    skipping MPEG audio track {}\n'.format(ai))
-                        continue
-                    ext = audio_ext(codec)
-                    track_exts.append(ext)
-                    out_path = os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, actual_audio_idx, ext))
-                    audio_args += ['-map', '0:a:{}'.format(ai), '-c:a', 'copy']
-                    if codec in ('truehd',):
-                        audio_args += ['-f', 'truehd']
-                    audio_args += [out_path]
-                    actual_audio_idx += 1
-                first_audio = os.path.join(encode_dir, '{}_audio_0{}'.format(clip, track_exts[0])) if track_exts else None
-                if actual_audio_idx > 0 and run_ff(audio_args, out_file=first_audio):
-                    audio_tracks = actual_audio_idx
-                    for ai in range(actual_audio_idx):
-                        ext = track_exts[ai]
-                        if not os.path.isfile(os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, ai, ext))):
-                            audio_tracks = 0
-                            break
-
-            # Subtitle extraction
-            sub_tracks = 0
-            if src_sub > 0:
-                sub_codecs = get_sub_codecs(clip)
-                sb_args = ['ffmpeg', '-y', '-v', 'error', '-i', src]
-                actual_sub_idx = 0
-                for si in range(src_sub):
-                    codec = sub_codecs[si] if si < len(sub_codecs) else 'hdmv_pgs'
-                    # Skip non-BD-compatible subtitle codecs (DVD/VobSub, etc.)
-                    if codec in ('dvd_subtitle', 'dvdsub', 'dvd_sub', 'dvd'):
-                        continue
-                    ext = sub_ext(codec)
-                    fmt = sub_format(codec)
-                    sb_args += ['-map', '0:s:{}'.format(si), '-c', 'copy']
-                    if fmt:
-                        sb_args += ['-f', fmt]
-                    sb_args += [os.path.join(encode_dir, '{}_sub_{}.{}'.format(clip, actual_sub_idx, ext))]
-                    actual_sub_idx += 1
-                if len(sb_args) > 6:  # have subtitle mappings
-                    if run_ff(sb_args):
-                        sub_tracks = actual_sub_idx
-
+            audio_tracks = extract_audio(clip, src, src_aud)
+            sub_tracks = extract_subtitles(clip, src, src_sub)
             if audio_tracks == 0:
                 sys.stderr.write('  (video-only)\n')
+            main_prepare[clip] = {
+                'audio_tracks': audio_tracks,
+                'sub_tracks': sub_tracks,
+            }
 
-            if main_passes == 1:
+    # --- Stage 2: measure extracted/encoded files and finalize main bitrate ---
+    measured = measure_stage_outputs(
+        encode_dir, extras_clips, main_clips,
+        movie_only=movie_only, no_extras=no_extras)
+    final_budget = finalize_budget(
+        pre_budget, inventory, classify, measured,
+        keep_original_main=keep_original_main)
+    with open(pre_budget_path, 'w', encoding='utf-8') as f:
+        json.dump(final_budget, f, indent=2)
+    with open(os.path.join(work_dir, '.budget_values.txt'), 'w', encoding='utf-8') as f:
+        f.write(f"{final_budget['main_bitrate']}\n"
+                f"{final_budget['main_maxrate']}\n"
+                f"{final_budget['main_bufsize']}\n")
+
+    sys.stderr.write('\n  Final measured budget:\n')
+    for line in format_summary(final_budget).splitlines():
+        sys.stderr.write('  ' + line + '\n')
+    sys.stderr.write('\n')
+
+    main_bitrate = str(final_budget['main_bitrate'])
+    main_maxrate = str(final_budget['main_maxrate'])
+    main_bufsize = str(final_budget['main_bufsize'])
+
+    fixed_crf = final_budget.get('fixed_crf')
+
+    # --- Stage 3: encode main video ---
+    if main_clips and not keep_original_main:
+        for clip in main_clips:
+            src = clip_source(clip)
+            out_video = os.path.join(encode_dir, '{}_video.{}'.format(clip, video_ext))
+            pass_log = os.path.join(work_dir, pass_prefix + '_{}.log'.format(clip))
+            cd = clip_data.get(clip, {'aud': 0, 'sub': 0, 'h': 1080})
+            if cd['h'] == 0:
+                continue
+            prep = main_prepare.get(clip, {'audio_tracks': 0, 'sub_tracks': 0})
+            audio_tracks = prep['audio_tracks']
+            sub_tracks = prep['sub_tracks']
+
+            if fixed_crf is not None:
+                # Fixed CRF override (size target not enforced)
+                sys.stderr.write('    CRF {} (fixed override)...\n'.format(fixed_crf))
+                pass_ok = False
+                for attempt in range(3):
+                    cmd = ['ffmpeg', '-y', '-v', 'error', '-stats', '-i', src,
+                           '-map', '0:v:0', '-c:v', enc_lib, '-preset', main_preset,
+                           '-crf', str(fixed_crf), '-maxrate', main_maxrate,
+                           '-bufsize', main_bufsize]
+                    if not is_hevc:
+                        cmd += ['-x264opts', 'bluray-compat=1']
+                    cmd += ['-an', out_video]
+                    cmd = apply_nice(cmd)
+                    try:
+                        r = subprocess.run(cmd, timeout=None, capture_output=False)
+                        if r.returncode == 0:
+                            pass_ok = True
+                            break
+                        if r.returncode < 0 and os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
+                            pass_ok = True
+                            break
+                    except Exception:
+                        if os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
+                            pass_ok = True
+                            break
+                    sys.stderr.write('  CRF attempt {} failed - retrying\n'.format(attempt + 1))
+                    for f in glob.glob(out_video + '*'):
+                        try:
+                            os.remove(f)
+                        except Exception:
+                            pass
+                if pass_ok:
+                    sys.stderr.write('    done ({} audio, {} subtitle)\n'.format(audio_tracks, sub_tracks))
+                else:
+                    sys.stderr.write('  CRF encode failed\n')
+                    continue
+            elif main_passes == 1:
                 # Single-pass VBR
                 sys.stderr.write('    Single pass...\n')
                 pass_ok = False
@@ -323,14 +421,16 @@ def main(argv=None):
                         if r.returncode < 0 and os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
                             pass_ok = True
                             break
-                    except:
+                    except Exception:
                         if os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
                             pass_ok = True
                             break
                     sys.stderr.write('  Single pass attempt {} failed - retrying\n'.format(attempt + 1))
                     for f in glob.glob(out_video + '*'):
-                        try: os.remove(f)
-                        except: pass
+                        try:
+                            os.remove(f)
+                        except Exception:
+                            pass
 
                 if pass_ok:
                     sys.stderr.write('    done ({} audio, {} subtitle)\n'.format(audio_tracks, sub_tracks))
@@ -346,8 +446,10 @@ def main(argv=None):
 
                 # Clean orphaned passlogs
                 for f in glob.glob(pass_log + '*'):
-                    try: os.remove(f)
-                    except: pass
+                    try:
+                        os.remove(f)
+                    except Exception:
+                        pass
 
                 sys.stderr.write('    Pass 1/2...\n')
                 for attempt in range(3):
@@ -363,7 +465,7 @@ def main(argv=None):
                         r = subprocess.run(cmd, timeout=None, capture_output=False)
                         if r.returncode == 0:
                             break
-                    except:
+                    except Exception:
                         pass
                     if passlog_exists():
                         break  # stats file exists = pass 1 actually finished
@@ -394,29 +496,38 @@ def main(argv=None):
                         if r.returncode < 0 and os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
                             pass2_ok = True
                             break
-                    except:
+                    except Exception:
                         # subprocess.run itself failed (e.g. shell crash); partial output may be usable
                         if os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
                             pass2_ok = True
                             break
                     sys.stderr.write('  Pass 2 attempt {} failed - retrying\n'.format(attempt + 1))
                     for f in glob.glob(pass_log + '*'):
-                        try: os.remove(f)
-                        except: pass
+                        try:
+                            os.remove(f)
+                        except Exception:
+                            pass
 
                 if pass2_ok:
                     sys.stderr.write('    done ({} audio, {} subtitle)\n'.format(audio_tracks, sub_tracks))
                     for f in glob.glob(pass_log + '*'):
-                        try: os.remove(f)
-                        except: pass
+                        try:
+                            os.remove(f)
+                        except Exception:
+                            pass
                 else:
                     sys.stderr.write('  Pass 2 failed\n')
                     for f in glob.glob(pass_log + '*'):
-                        try: os.remove(f)
-                        except: pass
+                        try:
+                            os.remove(f)
+                        except Exception:
+                            pass
                     if os.path.isfile(out_video):
-                        try: os.remove(out_video)
-                        except: pass
+                        try:
+                            os.remove(out_video)
+                        except Exception:
+                            pass
+
 
 if __name__ == '__main__':
     main()
