@@ -144,6 +144,10 @@ CHANGES.TXT) from the freeware distribution; design reference only.
   surgical cases; no regression on ISO/burn flags.
 - Keep old vs new budget output side-by-side during rollout.
 
-## Next step
+## Progress
 
-Start A1 on a branch off `main` (e.g., `refactor/python-package`), then A2.
+- **A1 complete** on `refactor/python-package`: Python moved to `bd_shrink/`
+  modules, unittest suite in `tests/` (including an ffmpeg MKV dry-run smoke
+  test), and a pre-existing unbound-defaults bug found by the smoke test fixed
+  (`COMMENTARY_AUDIO_BITRATE`, `BURN_SPEED`, `OVERRIDE_*`).
+- **Next:** A2 budget redesign (two-stage measured budget).

@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Single-file **bash** script that shrinks BD50 Blu-ray backups or video files to BD25-compatible BDMV folders. Built-in Python heredocs handle MPLS binary parsing, demuxing, and data processing. Output is authored with `tsMuxeR`.
+**Bash** driver script that shrinks BD50 Blu-ray backups or video files to BD25-compatible BDMV folders. A Python package in `bd_shrink/` handles MPLS binary parsing, probing/inventory, classification, budget, precompute, and encoding. Output is authored with `tsMuxeR`.
 
 - Source: BDMV folder, parent folder containing `BDMV/`, ISO image file (`.iso`), or a single video file (`.mkv`/`.mp4`/`.m4v`)
 - `--movie-only` is the reliable mode; default surgical mode preserves original menus and structure (IGS/HDMV and BD-J)
@@ -13,6 +13,9 @@ Single-file **bash** script that shrinks BD50 Blu-ray backups or video files to 
 ```bash
 # Syntax check
 bash -n bd_shrink.sh
+
+# Python tests (stdlib unittest, no pytest needed)
+python3 -m unittest discover -s tests -v
 
 # Interactive TUI (auto-launched when -s/-o omitted)
 ./bd_shrink.sh
@@ -41,7 +44,7 @@ bash -n bd_shrink.sh
 
 ## Architecture
 
-Single file `bd_shrink.sh`, shebang `#!/usr/bin/env bash`, `set -euo pipefail` + `trap ... ERR`. Logic lives in inline `python3` heredocs (MPLS parsing, classify, budget, precompute, the entire encode loop). Editing those heredocs means editing Python embedded in bash — the bash `ERR` trap and `set -e` still apply to the surrounding shell, not inside Python.
+Python logic lives in `bd_shrink/` (`mpls.py`, `probe.py`, `classify.py`, `budget.py`, `precompute.py`, `encode.py`), invoked as standalone scripts by `bd_shrink.sh` (which resolves `SCRIPT_DIR`/`PY_PKG_DIR` from `BASH_SOURCE[0]`). Modules use only the Python stdlib and are covered by `tests/` (unittest). The bash driver is `bd_shrink.sh`, shebang `#!/usr/bin/env bash`, `set -euo pipefail` + `trap ... ERR`; the bash `ERR` trap and `set -e` apply only to the surrounding shell, not inside Python.
 
 Phases:
 
@@ -52,9 +55,9 @@ Phases:
 5. **Rebuild** — surgical (replace M2TS in place, keep menus) or fresh `tsMuxeR` authoring (`--movie-only`)
 6. **Validate** — file/CLPI checks
 
-**Two `run_ff` functions, do not confuse them**: the bash `run_ff()` (top of file) wraps commands in `systemd-run --user --wait` (transient service survives a shell crash). A *separate* Python `run_ff()` inside the Phase 4 encode heredoc wraps `subprocess.run` and implements per-clip resume by skipping outputs that already exist.
+**Two `run_ff` functions, do not confuse them**: the bash `run_ff()` (top of file) wraps commands in `systemd-run --user --wait` (transient service survives a shell crash). A *separate* Python `run_ff()` inside `bd_shrink/encode.py` wraps `subprocess.run` and implements per-clip resume by skipping outputs that already exist.
 
-**Phase 4 runs as a single `python3 -u` process** (one invocation, all extras + main clips). Phase 4/5 metadata is precomputed by one `systemd-run` call writing `.work/.*.txt` dotfiles that bash then reads with `read`/`while read` loops. Adding data for later phases means adding a dotfile in the precompute heredoc and a matching `read` loop.
+**Phase 4 runs as a single `python3 -u bd_shrink/encode.py` process** (one invocation, all extras + main clips). Phase 4/5 metadata is precomputed by one `systemd-run` call running `bd_shrink/precompute.py`, writing `.work/.*.txt` dotfiles that bash then reads with `read`/`while read` loops. Adding data for later phases means adding a dotfile in `precompute.py` and a matching `read` loop.
 
 **Resumability**: the encode phase skips clips whose output already exists. After a crash or interruption, re-run the same command (without `-f`) to resume from where it left off. Do NOT delete the `.work` directory or use `-f` when resuming.
 
@@ -112,7 +115,7 @@ After copying all playlist-referenced clips, the surgical rebuild does a final p
 | `ffmpeg` + `ffprobe` | Encoding/probing | rpmfusion-free on Fedora |
 | `tsMuxeR` | BD authoring | v2.7.0 from GitHub binary |
 | `bc` | Math | |
-| `python3` | MPLS parsing, data | |
+| `python3` | `bd_shrink/` package (stdlib only), tests | |
 | `systemd-run` | Transient services for all `run_ff` subprocesses (encode precompute, rebuild, ISO, burn) | Required |
 | `genisoimage` | UDF ISO creation for burn | |
 | `growisofs` | BD-R burning | From `dvd+rw-tools` |
