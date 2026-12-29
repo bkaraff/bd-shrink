@@ -27,6 +27,14 @@ EXTRAS_BASELINE_CRF = 22.0
 
 MPEG_AUDIO_CODECS = ('mp3', 'mp3float', 'mp2', 'mp2float')
 DVD_SUB_CODECS = ('dvd_subtitle', 'dvdsub', 'dvd_sub', 'dvd')
+LOSSLESS_AUDIO_CODECS = frozenset({
+    'truehd', 'mlp', 'flac', 'alac',
+    'pcm_bluray', 'pcm_s16be', 'pcm_s24be', 'pcm_s16le', 'pcm_s24le',
+})
+BD_AUDIO_COPY_CODECS = frozenset({
+    'ac3', 'eac3', 'dts', 'truehd',
+    'pcm_bluray', 'pcm_s16be', 'pcm_s24be', 'pcm_s16le', 'pcm_s24le',
+})
 AUDIO_FALLBACK_RATES = {
     'dts': 1509000, 'truehd': 2000000, 'eac3': 1536000, 'pcm_bluray': 4608000,
 }
@@ -48,6 +56,27 @@ def bitrate_limits(bitrate):
     """Return (maxrate, bufsize) in bits/sec for the main encode."""
     return (min(int(bitrate * 1.1), MAXRATE_CAP),
             min(int(bitrate * 1.5), BUFSIZE_CAP))
+
+
+def effective_audio_bitrate_bps(stream, target_bps, reencode_audio,
+                                default_rate=640000):
+    """Return (output_bitrate_bps, reencoded) for one audio stream.
+
+    In passthrough mode uses the source bitrate estimate. In re-encode mode,
+    lossless/non-BD codecs and tracks above target bitrate are re-encoded to
+    AC3 at target_bps; compatible lossy tracks at/below target are copied.
+    """
+    codec = stream.get('codec_name', stream.get('codec', ''))
+    rate = int(stream.get('bit_rate', 0) or 0)
+    if not reencode_audio:
+        if rate == 0:
+            rate = AUDIO_FALLBACK_RATES.get(codec, default_rate)
+        return rate, False
+    if codec in LOSSLESS_AUDIO_CODECS or codec not in BD_AUDIO_COPY_CODECS:
+        return int(target_bps), True
+    if rate == 0 or rate > int(target_bps):
+        return int(target_bps), True
+    return rate, False
 
 
 def _parse_scale(value):
@@ -72,19 +101,6 @@ def _resolve_clip_sets(clf):
     menu_clips = _clips_for_playlists(clf, clf['menus'])
     extras_clips -= menu_clips
     return main_clips, extras_clips, menu_clips
-
-
-def _audio_bitrate_sum(audio_streams, default_rate):
-    total = 0
-    for a in audio_streams:
-        codec = a.get('codec_name', a.get('codec', ''))
-        if codec in MPEG_AUDIO_CODECS:
-            continue  # MPEG audio skipped, don't count
-        rate = a.get('bit_rate', 0) or 0
-        if rate == 0:
-            rate = AUDIO_FALLBACK_RATES.get(codec, default_rate)
-        total += rate
-    return total
 
 
 def _count_subtitle_tracks(clip):
@@ -119,7 +135,24 @@ def estimate_extras_video_bitrate(clip, extras_scale, extras_crf):
     return max(100_000.0, bps)
 
 
-def _estimate_extras(inv, clf, extras_clips, extras_scale, extras_crf):
+def _audio_output_bitrate_sum(audio_streams, default_rate, reencode_audio,
+                              target_bps_func):
+    total = 0
+    actual_idx = 0
+    for a in audio_streams:
+        codec = a.get('codec_name', a.get('codec', ''))
+        if codec in MPEG_AUDIO_CODECS:
+            continue
+        target = target_bps_func(actual_idx)
+        rate, _ = effective_audio_bitrate_bps(
+            a, target, reencode_audio, default_rate=default_rate)
+        total += rate
+        actual_idx += 1
+    return total
+
+
+def _estimate_extras(inv, clf, extras_clips, extras_scale, extras_crf,
+                     reencode_audio, extras_ab_bps):
     clips = inv['clips']
     extras_original_size = 0
     extras_final_size = 0
@@ -141,7 +174,9 @@ def _estimate_extras(inv, clf, extras_clips, extras_scale, extras_crf):
         will_reencode = is_hd and dur > 0
         if will_reencode:
             video_bps = estimate_extras_video_bitrate(cs, extras_scale, extras_crf)
-            audio_bps = _audio_bitrate_sum(cs.get('audio', []), 256000)
+            audio_bps = _audio_output_bitrate_sum(
+                cs.get('audio', []), 256000, reencode_audio,
+                lambda _idx: extras_ab_bps)
             sub_bps = _count_subtitle_tracks(cs) * EST_SUBTITLE_BITRATE
             elementary = dur * (video_bps + audio_bps + sub_bps) / 8
             final_size = elementary * mux_factor
@@ -162,13 +197,15 @@ def _estimate_extras(inv, clf, extras_clips, extras_scale, extras_crf):
     return extras_original_size, extras_final_size, extras_details
 
 
-def _main_audio_estimate(inv, main_clips, total_main_dur):
+def _main_audio_estimate(inv, main_clips, total_main_dur,
+                         reencode_audio, main_ab_bps, commentary_ab_bps):
     first_cid = sorted(main_clips)[0] if main_clips else None
     first_clip = inv['clips'].get(first_cid, {}) if first_cid else {}
     src_audio = first_clip.get('audio', [])
     main_audio_count = min(8, max(1, len(src_audio))) if total_main_dur > 0 else 0
     main_audio_tracks = 0
     main_audio_size = 0
+    actual_idx = 0
     for i in range(main_audio_count):
         if i >= len(src_audio):
             break
@@ -176,12 +213,13 @@ def _main_audio_estimate(inv, main_clips, total_main_dur):
         codec = a.get('codec_name', a.get('codec', ''))
         if codec in MPEG_AUDIO_CODECS:
             continue
-        rate = a.get('bit_rate', 0) or 0
-        if rate == 0:
-            rate = AUDIO_FALLBACK_RATES.get(codec, 640000)
+        target_bps = main_ab_bps if actual_idx == 0 else commentary_ab_bps
+        rate, _ = effective_audio_bitrate_bps(
+            a, target_bps, reencode_audio, default_rate=640000)
         main_audio_size += int((rate * total_main_dur) / 8)
-        if i > 0:
+        if actual_idx > 0:
             main_audio_tracks += 1
+        actual_idx += 1
     return main_audio_count, main_audio_tracks, main_audio_size, first_clip
 
 
@@ -225,7 +263,7 @@ def calculate_budget(inv, clf, *,
                      fixed_overhead_mib=None,
                      movie_only=False, no_extras=False,
                      extras_audio_bitrate='128k', main_audio_bitrate='640k',
-                     commentary_audio_bitrate='128k',
+                     commentary_audio_bitrate='128k', reencode_audio=False,
                      fixed_bitrate_bps=None, fixed_crf=None):
     clips = inv['clips']
 
@@ -251,8 +289,12 @@ def calculate_budget(inv, clf, *,
 
     main_original_size = sum(clips.get(c, {}).get('size_bytes', 0) for c in main_clips)
 
+    extras_ab_bps = parse_bitrate_kbps(extras_audio_bitrate) * 1000
+    main_ab_bps = parse_bitrate_kbps(main_audio_bitrate) * 1000
+    commentary_ab_bps = parse_bitrate_kbps(commentary_audio_bitrate) * 1000
     extras_original_size, extras_final_size, extras_clip_details = _estimate_extras(
-        inv, clf, extras_clips, extras_scale, extras_crf)
+        inv, clf, extras_clips, extras_scale, extras_crf,
+        reencode_audio, extras_ab_bps)
 
     if no_extras:
         extras_original_size = 0
@@ -282,7 +324,8 @@ def calculate_budget(inv, clf, *,
         total_main_dur = sum(clips.get(c, {}).get('duration_sec', 0) for c in main_clips)
 
     main_audio_count, main_audio_tracks, main_audio_est, first_clip = _main_audio_estimate(
-        inv, main_clips, total_main_dur)
+        inv, main_clips, total_main_dur,
+        reencode_audio, main_ab_bps, commentary_ab_bps)
     main_sub_tracks = _count_subtitle_tracks(first_clip) if total_main_dur > 0 else 0
     main_sub_est = int(main_sub_tracks * EST_SUBTITLE_BITRATE * total_main_dur / 8)
 
@@ -339,6 +382,8 @@ def calculate_budget(inv, clf, *,
         'main_audio_bitrate': main_audio_bitrate,
         'extras_audio_bitrate': extras_audio_bitrate,
         'commentary_audio_bitrate': commentary_audio_bitrate,
+        'reencode_audio': bool(reencode_audio),
+        'audio_mode': 'reencode' if reencode_audio else 'passthrough',
         'fixed_bitrate_bps': int(fixed_bitrate_bps) if fixed_bitrate_bps is not None else None,
         'fixed_crf': int(fixed_crf) if fixed_crf is not None else None,
         'keep_original_main': False,
@@ -536,6 +581,10 @@ def format_summary(b):
         f"  Safety margin:     {b['safety_margin_pct']:.1f}% ({b['safety_margin_bytes'] / MIB:.0f} MiB)",
         f"  Fixed overhead:    {b['fixed_overhead_mib']:.0f} MiB",
         f"  Mux overhead:      {b['mux_overhead_pct']:.1f}%",
+        (f"  Audio mode:        reencode (main {b['main_audio_bitrate']}, "
+         f"commentary {b['commentary_audio_bitrate']}, extras {b['extras_audio_bitrate']})"
+         if b.get('reencode_audio') else
+         "  Audio mode:        passthrough (copy)"),
         f"  Menus/orphans:     {b['menu_size_mb']} MiB",
         f"  Extras original:   {b['extras_original_mb']} MiB",
         f"  Extras estimated:  {b['extras_estimated_mb']} MiB",
@@ -606,6 +655,8 @@ def _add_budget_args(p):
     p.add_argument('--extras-ab', default='128k')
     p.add_argument('--main-audio', default='640k')
     p.add_argument('--commentary-ab', default='128k')
+    p.add_argument('--reencode-audio', action='store_true',
+                   help='re-encode lossless/oversized audio to AC3 at configured bitrates')
     p.add_argument('--fixed-bitrate', default=None,
                    help='force main video bitrate in kbps (e.g. 15000 or 15000k)')
     p.add_argument('--fixed-crf', type=int, default=None,
@@ -656,6 +707,7 @@ def main(argv=None):
             extras_audio_bitrate=args.extras_ab,
             main_audio_bitrate=args.main_audio,
             commentary_audio_bitrate=args.commentary_ab,
+            reencode_audio=args.reencode_audio,
             fixed_bitrate_bps=(
                 parse_video_bitrate_bps(args.fixed_bitrate)
                 if args.fixed_bitrate is not None else None),

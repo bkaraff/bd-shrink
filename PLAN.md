@@ -167,4 +167,14 @@ https://jammernhilftnichts.de/jdobbs/BD-RBV06216.zip): `README.TXT`,
   - Trim note: encoder encodes full clip files, so movie-only duration uses
     the first playlist's clip durations (not playlists' trimmed duration)
   - `--extras-ab` remains passthrough until A3 audio re-encode
-- **Next:** A3 opt-in audio re-encode + polish.
+- **A3 complete** on `refactor/python-package`:
+  - `--reencode-audio` opt-in mode; default remains passthrough
+  - Re-encodes lossless/non-BD audio and tracks above target to AC3 at
+    `--main-audio` (640k primary), `--commentary-ab` (128k secondary),
+    `--extras-ab` (128k extras); compatible lossy at/below target stays copy;
+    MPEG audio skipped
+  - Shared policy `budget.effective_audio_bitrate_bps` used by pre-budget
+    estimates and `encode.py` extraction; measured stage captures actual AC3
+    sizes
+  - Summary reports audio mode; docs/tests updated
+- **Next:** consolidated review + real-disc validation before burning.

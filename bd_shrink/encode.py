@@ -11,9 +11,11 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from bd_shrink.budget import (
+    effective_audio_bitrate_bps,
     finalize_budget,
     format_summary,
     main_original_fits_budget,
+    parse_bitrate_kbps,
 )
 
 
@@ -131,19 +133,23 @@ def main(argv=None):
         except Exception:
             return []
 
-    def get_audio_codecs(clip):
-        """Return list of audio codec names (e.g. 'ac3', 'dts', 'mp3') for a clip."""
+    def get_audio_streams(clip):
+        """Return audio stream dicts (codec/bit_rate/channels) for a clip."""
         cpath = os.path.join(clips_dir, '{}.json'.format(clip))
         if not os.path.isfile(cpath):
             return []
         try:
             with open(cpath, encoding='utf-8') as f:
                 d = json.load(f)
-            codecs = []
+            streams = []
             for s in d.get('streams', []):
                 if s.get('codec_type') == 'audio':
-                    codecs.append(s.get('codec_name', '?'))
-            return codecs
+                    streams.append({
+                        'codec': s.get('codec_name', '?'),
+                        'bit_rate': int(s.get('bit_rate', 0) or 0),
+                        'channels': int(s.get('channels', 0) or 0),
+                    })
+            return streams
         except Exception:
             return []
 
@@ -172,25 +178,52 @@ def main(argv=None):
             sys.stderr.write('  ffmpeg exception: {}\n'.format(e))
             return False
 
-    def extract_audio(clip, src, src_aud):
+    def extract_audio(clip, src, src_aud, is_extra=False):
         audio_tracks = 0
         if src_aud > 0:
-            audio_codecs = get_audio_codecs(clip)
+            audio_streams = get_audio_streams(clip)
             audio_args = ['ffmpeg', '-y', '-v', 'error', '-fflags', '+genpts', '-i', src]
             actual_audio_idx = 0
             track_exts = []
             for ai in range(src_aud):
-                acodec = audio_codecs[ai] if ai < len(audio_codecs) else '?'
+                stream = audio_streams[ai] if ai < len(audio_streams) else {
+                    'codec': '?', 'bit_rate': 0, 'channels': 0}
+                acodec = stream.get('codec', '?')
                 if acodec in ('mp3', 'mp3float', 'mp2', 'mp2float'):
                     sys.stderr.write('    skipping MPEG audio track {}\n'.format(ai))
                     continue
-                ext = audio_ext(acodec)
+                if is_extra:
+                    target_bps = extras_ab_bps
+                    default_rate = 256000
+                else:
+                    target_bps = (main_ab_bps if actual_audio_idx == 0
+                                  else commentary_ab_bps)
+                    default_rate = 640000
+                _, reencoded = effective_audio_bitrate_bps(
+                    stream, target_bps, reencode_audio,
+                    default_rate=default_rate)
+                if reencoded:
+                    ext = '.ac3'
+                    out_path = os.path.join(
+                        encode_dir,
+                        '{}_audio_{}{}'.format(clip, actual_audio_idx, ext))
+                    audio_args += ['-map', '0:a:{}'.format(ai),
+                                   '-c:a', 'ac3', '-b:a', str(target_bps),
+                                   '-ar', '48000']
+                    channels = stream.get('channels', 0) or 0
+                    if channels > 6:
+                        audio_args += ['-ac', '6']
+                    audio_args += ['-f', 'ac3', out_path]
+                else:
+                    ext = audio_ext(acodec)
+                    out_path = os.path.join(
+                        encode_dir,
+                        '{}_audio_{}{}'.format(clip, actual_audio_idx, ext))
+                    audio_args += ['-map', '0:a:{}'.format(ai), '-c:a', 'copy']
+                    if acodec in ('truehd',):
+                        audio_args += ['-f', 'truehd']
+                    audio_args += [out_path]
                 track_exts.append(ext)
-                out_path = os.path.join(encode_dir, '{}_audio_{}{}'.format(clip, actual_audio_idx, ext))
-                audio_args += ['-map', '0:a:{}'.format(ai), '-c:a', 'copy']
-                if acodec in ('truehd',):
-                    audio_args += ['-f', 'truehd']
-                audio_args += [out_path]
                 actual_audio_idx += 1
             first_audio = os.path.join(encode_dir, '{}_audio_0{}'.format(clip, track_exts[0])) if track_exts else None
             if actual_audio_idx > 0 and run_ff(audio_args, out_file=first_audio):
@@ -240,6 +273,20 @@ def main(argv=None):
             clip_data[parts[0]] = {'aud': int(parts[1]), 'sub': int(parts[2]),
                                    'h': int(parts[3]), 'w': int(parts[4])}
 
+    pre_budget_path = os.path.join(work_dir, 'budget.json')
+    classify_path = os.path.join(work_dir, 'classify.json')
+    with open(pre_budget_path, encoding='utf-8') as f:
+        pre_budget = json.load(f)
+    with open(inventory_file, encoding='utf-8') as f:
+        inventory = json.load(f)
+    with open(classify_path, encoding='utf-8') as f:
+        classify = json.load(f)
+
+    reencode_audio = bool(pre_budget.get('reencode_audio', False))
+    extras_ab_bps = parse_bitrate_kbps(extras_audio_bitrate) * 1000
+    main_ab_bps = parse_bitrate_kbps(main_audio_bitrate) * 1000
+    commentary_ab_bps = parse_bitrate_kbps(commentary_audio_bitrate) * 1000
+
     # --- Stage 1: encode extras ---
     total_clips = len(extras_clips) + len(main_clips)
     clip_idx = 0
@@ -257,7 +304,7 @@ def main(argv=None):
             clip_idx += 1
             sys.stderr.write('  [{}/{}] Extra: {}.m2ts\n'.format(clip_idx, total_clips, clip))
 
-            audio_tracks = extract_audio(clip, src, src_aud)
+            audio_tracks = extract_audio(clip, src, src_aud, is_extra=True)
             sub_tracks = extract_subtitles(clip, src, src_sub)
             if audio_tracks == 0:
                 sys.stderr.write('  (video-only)\n')
@@ -284,15 +331,6 @@ def main(argv=None):
             if os.path.isfile(out_video) and os.path.getsize(out_video) > 0:
                 sys.stderr.write('    done ({} audio, {} subtitle)\n'.format(audio_tracks, sub_tracks))
 
-    pre_budget_path = os.path.join(work_dir, 'budget.json')
-    classify_path = os.path.join(work_dir, 'classify.json')
-    with open(pre_budget_path, encoding='utf-8') as f:
-        pre_budget = json.load(f)
-    with open(inventory_file, encoding='utf-8') as f:
-        inventory = json.load(f)
-    with open(classify_path, encoding='utf-8') as f:
-        classify = json.load(f)
-
     extras_measured = measure_stage_outputs(
         encode_dir, extras_clips, [],
         movie_only=movie_only, no_extras=no_extras)
@@ -318,7 +356,7 @@ def main(argv=None):
 
             clip_idx += 1
             sys.stderr.write('  [{}/{}] Main: {}.m2ts\n'.format(clip_idx, total_clips, clip))
-            audio_tracks = extract_audio(clip, src, src_aud)
+            audio_tracks = extract_audio(clip, src, src_aud, is_extra=False)
             sub_tracks = extract_subtitles(clip, src, src_sub)
             if audio_tracks == 0:
                 sys.stderr.write('  (video-only)\n')

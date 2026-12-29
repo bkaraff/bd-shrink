@@ -52,7 +52,8 @@ class EncodeHelperTests(unittest.TestCase):
 
 
 class EncodePipelineTests(unittest.TestCase):
-    def _run_pipeline(self, main_size_mb=30000, pre_kwargs=None):
+    def _run_pipeline(self, main_size_mb=30000, pre_kwargs=None,
+                      audio_streams_map=None):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         src = root / 'src'
@@ -65,12 +66,24 @@ class EncodePipelineTests(unittest.TestCase):
         enc.mkdir()
         clips_dir = root / 'clips'
         clips_dir.mkdir()
+        if audio_streams_map is None:
+            audio_streams_map = {
+                cid: [{'codec_type': 'audio', 'codec_name': 'ac3',
+                       'bit_rate': 448000, 'channels': 2}]
+                for cid in ('00001', '00002')
+            }
         for cid in ('00001', '00002'):
             (clips_dir / f'{cid}.json').write_text(json.dumps({
-                'streams': [{'codec_type': 'audio', 'codec_name': 'ac3'}],
+                'streams': audio_streams_map[cid],
             }))
+        aud_counts = {
+            cid: len([s for s in audio_streams_map[cid]
+                      if s.get('codec_type') == 'audio'])
+            for cid in ('00001', '00002')
+        }
         (work / '.clip_precompute.txt').write_text(
-            '00001|1|0|1080|1920\n00002|1|0|1080|1920\n')
+            f"00001|{aud_counts['00001']}|0|1080|1920\n"
+            f"00002|{aud_counts['00002']}|0|1080|1920\n")
         inv = {'clips': {
             '00001': {
                 'size_bytes': 600 * MIB, 'size_mb': 600.0,
@@ -166,6 +179,7 @@ class EncodePipelineTests(unittest.TestCase):
             str(final['main_bufsize']),
         ])
         self.assertIn('Final measured budget', res['stderr'])
+        self.assertTrue(any('-c:a' in cmd and 'copy' in cmd for cmd in calls))
 
         audio_main_idx = None
         first_main_video_idx = None
@@ -218,6 +232,46 @@ class EncodePipelineTests(unittest.TestCase):
         self.assertTrue(bitrate_cmds)
         for cmd in bitrate_cmds:
             self.assertEqual(cmd[cmd.index('-b:v') + 1], '12000000')
+
+    def test_reencode_audio_commands_and_roles(self):
+        streams = {
+            '00001': [{'codec_type': 'audio', 'codec_name': 'ac3',
+                       'bit_rate': 448000, 'channels': 2}],
+            '00002': [
+                {'codec_type': 'audio', 'codec_name': 'truehd',
+                 'bit_rate': 0, 'channels': 8},
+                {'codec_type': 'audio', 'codec_name': 'dts',
+                 'bit_rate': 1509000, 'channels': 6},
+            ],
+        }
+        res = self._run_pipeline(
+            pre_kwargs={'reencode_audio': True},
+            audio_streams_map=streams)
+        calls = res['calls']
+        self.assertTrue(res['final']['reencode_audio'])
+
+        extras_audio = [cmd for cmd in calls
+                        if '00001_audio_0.ac3' in ' '.join(cmd)]
+        self.assertTrue(extras_audio)
+        cmd = extras_audio[0]
+        self.assertIn('-c:a', cmd)
+        self.assertEqual(cmd[cmd.index('-c:a') + 1], 'ac3')
+        self.assertEqual(cmd[cmd.index('-b:a') + 1], '128000')
+        self.assertIn('-ar', cmd)
+        self.assertIn('-f', cmd)
+
+        main_audio = [cmd for cmd in calls
+                      if '00002_audio_0.ac3' in ' '.join(cmd)]
+        self.assertTrue(main_audio)
+        cmd = main_audio[0]
+        joined = ' '.join(cmd)
+        self.assertIn('00002_audio_1.ac3', joined)
+        self.assertEqual(cmd.count('-c:a'), 2)
+        b_args = [cmd[i + 1] for i, x in enumerate(cmd) if x == '-b:a']
+        self.assertEqual(b_args, ['640000', '128000'])
+        self.assertIn('-ac', cmd)
+        self.assertEqual(cmd[cmd.index('-ac') + 1], '6')
+        self.assertNotIn('copy', cmd)
 
 
 if __name__ == '__main__':

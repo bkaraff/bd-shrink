@@ -12,6 +12,7 @@ TARGET_GIB=""
 SAFETY_MARGIN="2"
 FIXED_BITRATE=""
 FIXED_CRF=""
+REENC_AUDIO=false
 EXTRAS_SCALE="1280:720"
 EXTRAS_AUDIO_BITRATE="128k"
 EXTRAS_CRF=22
@@ -150,6 +151,7 @@ Options:
   --extras-crf NUM       Extras CRF value (default: 22)
   --main-preset NAME     x264 preset for main movie (default: slow)
   --main-passes NUM       Number of VBR passes for main movie (1 or 2, default: 2)
+  --reencode-audio       Re-encode lossless/oversized audio to AC3 (default: passthrough)
   --main-audio BITRATE   Main movie audio re-encode bitrate (default: 640k)
   --commentary-ab BITRATE Commentary/secondary audio bitrate (default: 128k)
   --movie-only           Movie-only backup (no menus, no extras, fresh BD author)
@@ -681,6 +683,7 @@ while [[ $# -gt 0 ]]; do
         --extras-crf)      EXTRAS_CRF="$2"; shift 2 ;;
         --main-preset)     MAIN_PRESET="$2"; shift 2 ;;
         --main-passes)     MAIN_PASSES="$2"; shift 2 ;;
+        --reencode-audio)  REENC_AUDIO=true; shift ;;
         --main-audio)      MAIN_AUDIO_BITRATE="$2"; shift 2 ;;
         --commentary-ab)   COMMENTARY_AUDIO_BITRATE="$2"; shift 2 ;;
         --movie-only)      MOVIE_ONLY=true; shift ;;
@@ -1013,6 +1016,7 @@ fi
 if [[ -n "$FIXED_CRF" ]]; then
     BUDGET_ARGS+=(--fixed-crf "$FIXED_CRF")
 fi
+$REENC_AUDIO && BUDGET_ARGS+=(--reencode-audio)
 $MOVIE_ONLY && BUDGET_ARGS+=(--movie-only)
 $NO_EXTRAS && BUDGET_ARGS+=(--no-extras)
 python3 "$PY_PKG_DIR/budget.py" budget "$INVENTORY_FILE" "$CLASSIFY_FILE" "${BUDGET_ARGS[@]}" > "$BUDGET_FILE"

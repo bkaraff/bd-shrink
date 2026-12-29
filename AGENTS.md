@@ -77,7 +77,7 @@ Phases:
 - `encode.py` rewrites `budget.json` and `.budget_values.txt` after stage 1; `precompute.py` only writes pre-budget values
 - `--fixed-bitrate` / `--fixed-crf` override main video sizing (fixed CRF bypasses target enforcement)
 - Keep-original-if-fits applies to the main video in surgical mode (original main clips fit remaining budget after measured extras/menus → copy instead of encode; skipped for movie-only and fixed overrides)
-- `--extras-ab` / `--main-audio` / `--commentary-ab` are accepted for the upcoming opt-in audio re-encode (A3); current audio is passthrough.
+- Audio is passthrough (stream copy) by default. `--reencode-audio` enables opt-in AC3 re-encode using `--main-audio` (640k primary), `--commentary-ab` (128k secondary), `--extras-ab` (128k extras); lossless/non-BD codecs and tracks above target are re-encoded, compatible lossy tracks at/below target are copied, MPEG audio skipped. Policy lives in `budget.effective_audio_bitrate_bps` and is shared by pre-budget and `encode.py`.
 - `-f` is checked **before** dry-run exit — needed even with `-n` if output exists
 - `--iso` creates an ISO; `--burn --iso` also creates one and then burns from it
 - `--nice` with no argument defaults to `N=19`; valid range 0–19. Applied via `systemd-run --property=Nice` for the bash `run_ff` and `nice -n` for encoder subprocesses inside the Phase 4 Python process.

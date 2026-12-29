@@ -46,14 +46,17 @@ Preserves the original menus, `index.bdmv`, `MovieObject.bdmv`, and all playlist
 
 ## Audio & Subtitles
 
-All audio tracks are preserved:
+All audio tracks are preserved. By default audio is **passthrough (stream copy)**.
+
+With `--reencode-audio`, lossless/non-Blu-ray codecs and tracks above target bitrate are re-encoded to AC3 (stereo/multichannel preserved, 48 kHz):
 
 | Track | Codec | Bitrate |
 |-------|-------|---------|
-| Primary | AC3 | 640 kbps (configurable via `--main-audio`) |
-| Secondary/commentary | AC3 | 128 kbps (configurable via `--commentary-ab`) |
+| Primary (main movie) | AC3 | 640 kbps (configurable via `--main-audio`) |
+| Secondary/commentary (main movie) | AC3 | 128 kbps (configurable via `--commentary-ab`) |
+| Extras | AC3 | 128 kbps (configurable via `--extras-ab`) |
 
-Original lossless codecs (DTS-HD MA, TrueHD, PCM) are re-encoded to AC3 for compatibility and size savings. Lossy codecs (DTS core, existing AC3) are passed through.
+Compatible lossy tracks (AC3/EAC3/DTS) at or below their target bitrate are still stream-copied; MPEG audio tracks are skipped. The same policy is used for budget estimates and for encoding.
 
 All PGS subtitle tracks are preserved as SUP streams.
 
@@ -64,14 +67,24 @@ Chapter markers from the original Blu-ray are carried forward (movie-only mode o
 The script calculates the optimal video bitrate to fit everything within your target:
 
 ```
-Target:           23 GB
-Menu (pass-thru):  34 MB
-Extras original: 6689 MB
-Extras estimated:1838 MB  (720p compression)
-Main original:  40784 MB
-Main available: 23352 MB
-Main bitrate:   17.53 Mbps  (to fill BD25)
+Target:           22.95 GiB (23500 MiB)
+Safety margin:     2.0% (470 MiB)
+Fixed overhead:    32 MiB
+Mux overhead:      3.0%
+Audio mode:        passthrough (copy)
+Menus/orphans:    34.0 MiB
+Extras original:  6689.0 MiB
+Extras estimated: 1838.0 MiB
+Main original:    40784.0 MiB
+Main audio est:   576.0 MiB
+Main subs est:    54.0 MiB
+Main available:   19900.0 MiB
+Main bitrate:     21.2 Mbps
+Main duration:    2h0m
+Estimated output: 23800.0 MiB
 ```
+
+The main bitrate is finalized again after extras/audio/subtitles are extracted and measured on disk. If the original main clips already fit the remaining budget (surgical mode), they are copied untouched instead of re-encoded.
 
 ## Output
 
@@ -122,6 +135,7 @@ CERTIFICATE/
   --extras-ab BITRATE    Extras audio bitrate (default: 128k)
   --extras-crf NUM       Extras CRF value (default: 22)
   --main-preset NAME     x264 preset for main movie (default: slow)
+  --reencode-audio       Re-encode lossless/oversized audio to AC3 (default: passthrough)
   --main-audio BITRATE   Main audio bitrate (default: 640k)
   --commentary-ab        Commentary/secondary audio bitrate (default: 128k)
   -f, --force            Overwrite output if it exists

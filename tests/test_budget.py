@@ -8,6 +8,7 @@ from pathlib import Path
 from bd_shrink.budget import (
     MIB,
     calculate_budget,
+    effective_audio_bitrate_bps,
     finalize_budget,
     format_report,
     format_summary,
@@ -473,6 +474,98 @@ class BudgetTests(unittest.TestCase):
                 capture_output=True, text=True, check=True)
             parsed = json.loads(r.stdout)
             self.assertEqual(parsed['main_bitrate'], 12_000_000)
+
+    def test_effective_audio_bitrate_policy(self):
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'ac3', 'bit_rate': 448000},
+                                        640000, False),
+            (448000, False))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'truehd', 'bit_rate': 0},
+                                        640000, False),
+            (2000000, False))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'ac3', 'bit_rate': 448000},
+                                        640000, True),
+            (448000, False))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'ac3', 'bit_rate': 448000},
+                                        128000, True),
+            (128000, True))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'truehd', 'bit_rate': 0},
+                                        640000, True),
+            (640000, True))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'dts', 'bit_rate': 1509000},
+                                        640000, True),
+            (640000, True))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'aac', 'bit_rate': 256000},
+                                        128000, True),
+            (128000, True))
+        self.assertEqual(
+            effective_audio_bitrate_bps({'codec': 'ac3', 'bit_rate': 0},
+                                        640000, True),
+            (640000, True))
+
+    def test_reencode_audio_prebudget(self):
+        inv = {'clips': {
+            'm1': _clip(duration=1000, audio=[
+                {'codec': 'truehd', 'bit_rate': 0},
+                {'codec': 'ac3', 'bit_rate': 448000},
+            ]),
+            'e1': _clip(duration=100, height=1080, audio=[
+                {'codec': 'truehd', 'bit_rate': 0},
+                {'codec': 'dts', 'bit_rate': 1509000},
+            ]),
+        }}
+        clf = {
+            'main_movie': ['p0'], 'extras': ['p1'], 'menus': [], 'orphans': {},
+            'details': {
+                'p0': {'duration': 1000, 'clips': ['m1']},
+                'p1': {'duration': 100, 'clips': ['e1']},
+            },
+        }
+        copy_b = self._pre(inv, clf)
+        re_b = self._pre(inv, clf, reencode_audio=True)
+        self.assertFalse(copy_b['reencode_audio'])
+        self.assertTrue(re_b['reencode_audio'])
+        self.assertEqual(re_b['audio_mode'], 'reencode')
+        self.assertIn('Audio mode:        reencode', format_summary(re_b))
+        self.assertIn('Audio mode:        passthrough', format_summary(copy_b))
+
+        # Main audio: truehd -> 640k primary, ac3 448k -> 128k commentary
+        expected_main_audio = int((640000 + 128000) * 1000 / 8)
+        self.assertEqual(re_b['main_audio_estimated_mb'],
+                         round(expected_main_audio / MIB, 1))
+        self.assertEqual(re_b['commentary_tracks'], 1)
+        self.assertGreater(copy_b['main_audio_estimated_mb'],
+                           re_b['main_audio_estimated_mb'])
+
+        # Extras: both tracks reencoded to 128k each
+        expected_extras_elem = (100 * (3_000_000 + 2 * 128000) / 8) * 1.03
+        self.assertEqual(re_b['extras_estimated_mb'],
+                         round(expected_extras_elem / MIB, 1))
+        self.assertLess(re_b['extras_estimated_mb'],
+                        copy_b['extras_estimated_mb'])
+
+        # CLI flag
+        with tempfile.TemporaryDirectory() as d:
+            inv_f = Path(d) / 'inv.json'
+            clf_f = Path(d) / 'clf.json'
+            inv_f.write_text(json.dumps(inv))
+            clf_f.write_text(json.dumps(clf))
+            r = subprocess.run(
+                [sys.executable, str(REPO_ROOT / 'bd_shrink' / 'budget.py'),
+                 'budget', str(inv_f), str(clf_f), '--reencode-audio',
+                 '--extras-ab', '128k', '--main-audio', '640k',
+                 '--commentary-ab', '128k'],
+                capture_output=True, text=True, check=True)
+            parsed = json.loads(r.stdout)
+            self.assertTrue(parsed['reencode_audio'])
+            self.assertEqual(parsed['main_audio_estimated_mb'],
+                             re_b['main_audio_estimated_mb'])
 
     def test_format_summary_report_and_cli(self):
         inv = {'clips': {'m1': _clip(duration=3600)}}
