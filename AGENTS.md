@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Single-file **bash** script that shrinks BD50 Blu-ray backups or video files to BD25-compatible BDMV folders. Built-in Python heredocs handle MPLS binary parsing, demuxing, and data processing. Output is authored with `tsMuxeR`.
+**Bash** driver script that shrinks BD50 Blu-ray backups or video files to BD25-compatible BDMV folders. A Python package in `bd_shrink/` handles MPLS binary parsing, probing/inventory, classification, budget, precompute, and encoding. Output is authored with `tsMuxeR`.
 
 - Source: BDMV folder, parent folder containing `BDMV/`, ISO image file (`.iso`), or a single video file (`.mkv`/`.mp4`/`.m4v`)
 - `--movie-only` is the reliable mode; default surgical mode preserves original menus and structure (IGS/HDMV and BD-J)
@@ -13,6 +13,9 @@ Single-file **bash** script that shrinks BD50 Blu-ray backups or video files to 
 ```bash
 # Syntax check
 bash -n bd_shrink.sh
+
+# Python tests (stdlib unittest, no pytest needed)
+python3 -m unittest discover -s tests -v
 
 # Interactive TUI (auto-launched when -s/-o omitted)
 ./bd_shrink.sh
@@ -41,20 +44,20 @@ bash -n bd_shrink.sh
 
 ## Architecture
 
-Single file `bd_shrink.sh`, shebang `#!/usr/bin/env bash`, `set -euo pipefail` + `trap ... ERR`. Logic lives in inline `python3` heredocs (MPLS parsing, classify, budget, precompute, the entire encode loop). Editing those heredocs means editing Python embedded in bash — the bash `ERR` trap and `set -e` still apply to the surrounding shell, not inside Python.
+Python logic lives in `bd_shrink/` (`mpls.py`, `probe.py`, `classify.py`, `budget.py`, `precompute.py`, `encode.py`), invoked as standalone scripts by `bd_shrink.sh` (which resolves `SCRIPT_DIR`/`PY_PKG_DIR` via `readlink -f` on `BASH_SOURCE[0]`). The `bd_shrink/` directory must stay next to `bd_shrink.sh` (symlink invocations work; standalone copies fail early in `check_deps`). Modules use only the Python stdlib and are covered by `tests/` (unittest). The bash driver is `bd_shrink.sh`, shebang `#!/usr/bin/env bash`, `set -euo pipefail` + `trap ... ERR`; the bash `ERR` trap and `set -e` apply only to the surrounding shell, not inside Python.
 
 Phases:
 
 1. **Inventory** — parse `.mpls`, probe `.m2ts` via ffprobe → `inventory.json`
 2. **Classify** — largest HD playlist(s) = main movie; rest = extras/menus → `classify.json`
-3. **Budget** — target bitrate for main movie after accounting for menus + estimated extras → `budget.json`
-4. **Encode** — extras at 720p CRF; main movie single-pass or two-pass VBR depending on speed profile
+3. **Budget (pre)** — dry-run estimate: target in MiB (default 23500), safety margin, fixed + mux overhead, menus/orphans, extras (scaled by CRF/scale), main audio/subtitle estimates → `budget.json`
+4. **Encode** — encode extras + extract main audio/subtitles; measure actual files and re-finalize `budget.json`/`.budget_values.txt` (`budget.finalize_budget`), then encode main video (single/two-pass VBR, or CRF with `--fixed-crf`). If original main clips fit the measured remaining budget (surgical mode), skip main re-encode and copy originals. Then rebuild.
 5. **Rebuild** — surgical (replace M2TS in place, keep menus) or fresh `tsMuxeR` authoring (`--movie-only`)
 6. **Validate** — file/CLPI checks
 
-**Two `run_ff` functions, do not confuse them**: the bash `run_ff()` (top of file) wraps commands in `systemd-run --user --wait` (transient service survives a shell crash). A *separate* Python `run_ff()` inside the Phase 4 encode heredoc wraps `subprocess.run` and implements per-clip resume by skipping outputs that already exist.
+**Two `run_ff` functions, do not confuse them**: the bash `run_ff()` (top of file) wraps commands in `systemd-run --user --wait` (transient service survives a shell crash). A *separate* Python `run_ff()` inside `bd_shrink/encode.py` wraps `subprocess.run` and implements per-clip resume by skipping outputs that already exist.
 
-**Phase 4 runs as a single `python3 -u` process** (one invocation, all extras + main clips). Phase 4/5 metadata is precomputed by one `systemd-run` call writing `.work/.*.txt` dotfiles that bash then reads with `read`/`while read` loops. Adding data for later phases means adding a dotfile in the precompute heredoc and a matching `read` loop.
+**Phase 4 runs as a single `python3 -u bd_shrink/encode.py` process** (one invocation, all extras + main clips). Phase 4/5 metadata is precomputed by one `systemd-run` call running `bd_shrink/precompute.py`, writing `.work/.*.txt` dotfiles that bash then reads with `read`/`while read` loops. Adding data for later phases means adding a dotfile in `precompute.py` and a matching `read` loop.
 
 **Resumability**: the encode phase skips clips whose output already exists. After a crash or interruption, re-run the same command (without `-f`) to resume from where it left off. Do NOT delete the `.work` directory or use `-f` when resuming.
 
@@ -69,8 +72,14 @@ Phases:
 
 - `--movie-only` implies `--keep-one`
 - `--no-extras` skips extras encoding but keeps menus (surgical only)
+- `--target` is in GiB (decimals allowed); default is 23500 MiB (BD-RB BD25), not 23 GiB
+- Budget math (`bd_shrink/budget.py`): 2% default safety margin, 3% M2TS mux overhead, 32 MiB fixed overhead; override with `--safety-margin`, `--overhead-mb`
+- `encode.py` rewrites `budget.json` and `.budget_values.txt` after stage 1; `precompute.py` only writes pre-budget values
+- `--fixed-bitrate` / `--fixed-crf` override main video sizing (fixed CRF bypasses target enforcement)
+- Keep-original-if-fits applies to the main video in surgical mode (original main clips fit remaining budget after measured extras/menus → copy instead of encode; skipped for movie-only and fixed overrides)
+- Audio is passthrough (stream copy) by default. `--reencode-audio` enables opt-in AC3 re-encode using `--main-audio` (640k primary), `--commentary-ab` (128k secondary), `--extras-ab` (128k extras); lossless/non-BD codecs and tracks above target are re-encoded, compatible lossy tracks at/below target are copied, MPEG audio skipped. Policy lives in `budget.effective_audio_bitrate_bps` and is shared by pre-budget and `encode.py`.
 - `-f` is checked **before** dry-run exit — needed even with `-n` if output exists
-- `--iso` creates an ISO; `--burn --iso` also creates one and then burns from it
+- `--iso` creates a UDF 2.50 Blu-ray ISO (prefers tsMuxeR 4+ `--bdmv-to-iso`, then `genisoimage`/`mkisofs`); requires `file` to verify UDF and aborts on failure while retaining the BDMV folder. `--burn --iso` also creates one and then burns from it
 - `--nice` with no argument defaults to `N=19`; valid range 0–19. Applied via `systemd-run --property=Nice` for the bash `run_ff` and `nice -n` for encoder subprocesses inside the Phase 4 Python process.
 - `MAIN_PASSES` controls single- vs two-pass encoding. Set to `1` via `--main-passes 1` for faster encode (matches BD-Rebuilder's "Very Fast" mode). Default is `2` (quality).
 
@@ -83,8 +92,9 @@ Critical details:
 - `genisoimage` and `growisofs` are required for direct burning
 - `burn_output()` resolves full binary paths via `command -v` before passing to `run_ff()`, because `run_ff()` launches via `systemd-run` with a restricted `PATH` (`/usr/local/bin:/usr/bin:/bin`) that may not include Homebrew or other non-standard bin directories
 - `MKISOFS` is set to the full path of `genisoimage` when calling `growisofs` because `/usr/bin/mkisofs` on this system is `xorriso`'s stub and does **not** support `-udf`
+- `--iso` writes to a temporary sibling first and moves it to the final path only after `file` confirms UDF; failure aborts and removes only the temporary image
 - `-allow-limited-size` is required; M2TS files commonly exceed 4 GiB
-- UDF 2.00 is what `genisoimage` produces; players that strictly require UDF 2.50 may still reject the disc
+- UDF 2.00 is what `genisoimage` produces; players that strictly require UDF 2.50 may still reject the disc. tsMuxeR `--bdmv-to-iso` produces UDF 2.50.
 - No MD5 verification; growisofs handles BD-R write verification internally
 
 ## Menu preservation (surgical mode)
@@ -110,11 +120,12 @@ After copying all playlist-referenced clips, the surgical rebuild does a final p
 | Tool | Purpose | Note |
 |------|---------|------|
 | `ffmpeg` + `ffprobe` | Encoding/probing | rpmfusion-free on Fedora |
-| `tsMuxeR` | BD authoring | v2.7.0 from GitHub binary |
+| `tsMuxeR` | BD authoring | Portable Linux CLI from the official [GitHub Releases](https://github.com/teaching-droid/tsMuxer/releases); user-local install supported |
 | `bc` | Math | |
-| `python3` | MPLS parsing, data | |
+| `python3` | `bd_shrink/` package (stdlib only), tests | |
 | `systemd-run` | Transient services for all `run_ff` subprocesses (encode precompute, rebuild, ISO, burn) | Required |
-| `genisoimage` | UDF ISO creation for burn | |
+| `file` | Verify `--iso` image has a UDF filesystem | Required for `--iso` |
+| `genisoimage` | Fallback UDF ISO writer; UDF creation for burn | |
 | `growisofs` | BD-R burning | From `dvd+rw-tools` |
 | `mount` | ISO mounting (optional) | For `.iso` input; falls back to `bsdtar` or `7z` if unavailable |
 | `bsdtar` or `7z` | ISO extraction fallback | If `mount` unavailable |
@@ -152,7 +163,7 @@ Auto-launched when `-s`/`-o` are omitted (requires `gum`). The TUI runs in a loo
 - `EXTRAS_CLIPS` and `MAIN_CLIPS` have trailing newlines from `while read` — trimmed with parameter expansion (`${VAR%$'\n'}`) before use.
 - Playlist `clips` arrays are deduplicated during inventory assembly (preserving order).
 - **Pass 2 validation**: after encoding, the raw video output (`.h264` or `.hevc`) is checked for a NAL start code; corrupt files are removed so they don't reach `tsMuxeR`.
-- SRT subtitles are extracted but skipped in the tsMuxeR meta (tsMuxeR 2.7.0 on Linux lacks font rendering). PGS subtitles pass through. DVD/VobSub subtitles are filtered out.
+- SRT subtitles are extracted but currently skipped when building tsMuxeR meta; PGS subtitles pass through. DVD/VobSub subtitles are filtered out.
 - Movie-only mode allocates all space to video; audio + subtitle + container overhead can push total ~1–2% over target.
 
 ## Known issues

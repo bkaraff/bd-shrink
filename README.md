@@ -4,7 +4,9 @@ Shrink BD50 Blu-ray backups to BD25 (or any target size) on Linux — preserving
 
 A Linux-native alternative to BD Rebuilder that uses `ffmpeg` + `tsMuxeR` to re-encode Blu-ray content while keeping the original structure intact.
 
-**Requires bash**. All encoding runs in a single resumable Python process.
+**Requires bash** and **python3** (stdlib only). All encoding runs in a single resumable Python process.
+
+**Layout requirement:** the Python package directory `bd_shrink/` must remain next to `bd_shrink.sh`. Run it from a repository checkout (or symlink `bd_shrink.sh` into `PATH`) — copying just `bd_shrink.sh` to another directory will not work.
 
 ## Quick Start
 
@@ -44,14 +46,17 @@ Preserves the original menus, `index.bdmv`, `MovieObject.bdmv`, and all playlist
 
 ## Audio & Subtitles
 
-All audio tracks are preserved:
+All audio tracks are preserved. By default audio is **passthrough (stream copy)**.
+
+With `--reencode-audio`, lossless/non-Blu-ray codecs and tracks above target bitrate are re-encoded to AC3 (stereo/multichannel preserved, 48 kHz):
 
 | Track | Codec | Bitrate |
 |-------|-------|---------|
-| Primary | AC3 | 640 kbps (configurable via `--main-audio`) |
-| Secondary/commentary | AC3 | 128 kbps (configurable via `--commentary-ab`) |
+| Primary (main movie) | AC3 | 640 kbps (configurable via `--main-audio`) |
+| Secondary/commentary (main movie) | AC3 | 128 kbps (configurable via `--commentary-ab`) |
+| Extras | AC3 | 128 kbps (configurable via `--extras-ab`) |
 
-Original lossless codecs (DTS-HD MA, TrueHD, PCM) are re-encoded to AC3 for compatibility and size savings. Lossy codecs (DTS core, existing AC3) are passed through.
+Compatible lossy tracks (AC3/EAC3/DTS) at or below their target bitrate are still stream-copied; MPEG audio tracks are skipped. The same policy is used for budget estimates and for encoding.
 
 All PGS subtitle tracks are preserved as SUP streams.
 
@@ -62,19 +67,29 @@ Chapter markers from the original Blu-ray are carried forward (movie-only mode o
 The script calculates the optimal video bitrate to fit everything within your target:
 
 ```
-Target:           23 GB
-Menu (pass-thru):  34 MB
-Extras original: 6689 MB
-Extras estimated:1838 MB  (720p compression)
-Main original:  40784 MB
-Main available: 23352 MB
-Main bitrate:   17.53 Mbps  (to fill BD25)
+Target:           22.95 GiB (23500 MiB)
+Safety margin:     2.0% (470 MiB)
+Fixed overhead:    32 MiB
+Mux overhead:      3.0%
+Audio mode:        passthrough (copy)
+Menus/orphans:    34.0 MiB
+Extras original:  6689.0 MiB
+Extras estimated: 1838.0 MiB
+Main original:    40784.0 MiB
+Main audio est:   576.0 MiB
+Main subs est:    54.0 MiB
+Main available:   19900.0 MiB
+Main bitrate:     21.2 Mbps
+Main duration:    2h0m
+Estimated output: 23800.0 MiB
 ```
+
+The main bitrate is finalized again after extras/audio/subtitles are extracted and measured on disk. If the original main clips already fit the remaining budget (surgical mode), they are copied untouched instead of re-encoded.
 
 ## Output
 
 - **Folder**: Complete BDMV structure in a source-named subdirectory. When `-o` points to a parent directory (e.g., `/mnt/nvme/`), the script creates `<source-title>/` inside it with `BDMV/` and `CERTIFICATE/`. The `.work` directory lives as a sibling in the output root.
-- **ISO** (`--iso`): ISO file named after the source title (e.g., `<source-title>.iso`) containing only `BDMV/` and `CERTIFICATE/`. The `.work` directory is never included.
+- **ISO** (`--iso`): UDF 2.50 Blu-ray ISO named after the source title (e.g., `<source-title>.iso`) containing only `BDMV/` and `CERTIFICATE/`. The `.work` directory is never included. tsMuxeR 4+ creates the image (`--bdmv-to-iso`), falling back to UDF-capable `genisoimage`/`mkisofs`. ISO creation or UDF validation failure aborts the run; the BDMV folder is retained and no unverified ISO is left at the final path.
 - **Burn** (`--burn`): Burn output to BD-R disc via `growisofs` or `xorriso`. Same exclusion of work files applies.
 
 ## File structure of a typical BD50
@@ -104,7 +119,12 @@ CERTIFICATE/
   -s, --source DIR       Source BDMV folder (must contain index.bdmv)
   -o, --output DIR       Output directory (auto-creates source-named
                            subfolder when pointed at a parent directory)
-  -t, --target NUM       Target size in GB (default: 23 for BD25)
+  -t, --target GIB       Target size in GiB, decimals allowed
+                           (default: 22.95 GiB / 23500 MiB for BD25)
+  --safety-margin PCT    Safety margin as % of target (default: 2)
+  --overhead-mb MB       Fixed overhead in MiB (default: auto/32)
+  --fixed-bitrate KBPS   Force main video bitrate (bypasses budget)
+  --fixed-crf NUM        Force main video CRF encode (target not enforced)
   --movie-only           Movie-only backup (no menus, fresh BD author)
   --iso                  Output ISO instead of BDMV folder
   --burn                  Burn output to BD-R after validation
@@ -115,6 +135,7 @@ CERTIFICATE/
   --extras-ab BITRATE    Extras audio bitrate (default: 128k)
   --extras-crf NUM       Extras CRF value (default: 22)
   --main-preset NAME     x264 preset for main movie (default: slow)
+  --reencode-audio       Re-encode lossless/oversized audio to AC3 (default: passthrough)
   --main-audio BITRATE   Main audio bitrate (default: 640k)
   --commentary-ab        Commentary/secondary audio bitrate (default: 128k)
   -f, --force            Overwrite output if it exists
@@ -128,13 +149,14 @@ CERTIFICATE/
 | Tool | Purpose |
 |------|---------|
 | `ffmpeg` / `ffprobe` | Encoding, stream probing, extraction |
-| `tsMuxeR` | Blu-ray structure authoring (v2.7.0+) |
+| `tsMuxeR` | Blu-ray structure authoring (v2.7.0+; v4+ for UDF ISO output) |
 | `bc` | Math calculations |
-| `python3` | MPLS binary parsing, data processing |
+| `python3` | `bd_shrink/` Python package (MPLS parsing, budget, encoding) |
 | `systemd-run` | Transient service management (part of systemd) |
+| `file` | Verify `--iso` output is UDF (required when `--iso`) |
 | `libbluray-utils` | `bd_info` / `bd_list_titles` (optional) |
 | `growisofs` (from `dvd+rw-tools`) | BD-R burning with UDF bridge (optional, `--burn`) |
-| `genisoimage` | UDF ISO creation for `growisofs` (optional, `--burn`) |
+| `genisoimage` | Fallback UDF ISO writer for `--iso`; UDF creation for `growisofs` (optional, `--burn`) |
 | `eject` (from `util-linux`) | Disc ejection after burn (optional, `--burn`) |
 | `vlc` or `mpv` + `libbluray` | Playback / testing output before burning (optional) |
 
@@ -144,8 +166,10 @@ See [INSTALL.md](INSTALL.md) for setup instructions, or run `./bd_shrink.sh --in
 
 1. **Inventory** — Parse all `.mpls` playlists, probe every `.m2ts` with `ffprobe`
 2. **Classify** — Identify main movie (longest HD playlist), extras, and menu clips
-3. **Budget** — Calculate available space and optimal video bitrate
-4. **Encode** — Extras at 720p CRF, main movie two-pass VBR with BD-compatible x264 flags
+3. **Budget** — Pre-encode estimate for dry-run; final main bitrate is
+   recalculated from measured extras/audio/subtitle sizes after extraction
+4. **Encode** — Extras at 720p CRF, main movie two-pass VBR with BD-compatible x264 flags;
+   original main video is copied untouched if it already fits the target
 5. **Rebuild** — Either surgical replacement (keep menus) or fresh `tsMuxeR` authoring
 6. **Validate** — Check size, verify playlist/CLIP/M2TS chain
 
