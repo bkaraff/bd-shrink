@@ -1,6 +1,6 @@
 # bd_shrink — Budget Accuracy Plan
 
-Branch: `plan/budget-and-rewrite` (planning only, no functional changes yet)
+Status: implemented on `refactor/python-package` (PR #6). This document records the original decisions and plan; see [Progress](#progress) for implementation status.
 
 ## Decisions
 
@@ -34,7 +34,7 @@ Branch: `plan/budget-and-rewrite` (planning only, no functional changes yet)
 3. Keep CLI/TUI behavior and resumability users rely on.
 4. Keep the implementation in bash + Python.
 
-## Current state (baseline)
+## Current state (baseline before this plan)
 
 - Single `bd_shrink.sh` (2,641 lines): ~1,490 lines bash + ~1,150 lines Python
   across 12 heredocs.
@@ -49,7 +49,7 @@ Branch: `plan/budget-and-rewrite` (planning only, no functional changes yet)
 - External dependencies do all heavy lifting: ffmpeg/ffprobe, tsMuxeR,
   systemd-run, genisoimage/xorriso/growisofs, gum.
 
-## Budget problems found
+## Budget problems found (baseline before this plan)
 
 - **Extras estimate is a flat 3 Mbps** for every HD clip. `--extras-crf` is not
   passed to budget; `--extras-scale` and `--extras-audio-bitrate` are passed
@@ -96,9 +96,9 @@ https://jammernhilftnichts.de/jdobbs/BD-RBV06216.zip): `README.TXT`,
 ### A1 — Extract Python into a package + tests
 
 - Move the 12 heredocs into `bd_shrink/` modules (`mpls.py`, `probe.py`,
-  `classify.py`, `budget.py`, `encode.py`, `rebuild.py`) with mechanical
-  behavior preservation.
-- Add `pytest` suite:
+  `classify.py`, `budget.py`, `precompute.py`, `encode.py`; rebuild and CLI
+  orchestration stay in bash) with mechanical behavior preservation.
+- Add a `unittest` suite (implemented with the stdlib, not pytest):
   - MPLS fixtures: IGS, BD-J, seamless branching, SubPath clips.
   - Classify fixtures: menus/extras/orphans/alternate cuts.
   - Budget fixtures: SD extras, multiple audio tracks, huge PGS, multi-clip,
@@ -177,4 +177,12 @@ https://jammernhilftnichts.de/jdobbs/BD-RBV06216.zip): `README.TXT`,
     estimates and `encode.py` extraction; measured stage captures actual AC3
     sizes
   - Summary reports audio mode; docs/tests updated
-- **Next:** consolidated review + real-disc validation before burning.
+- **Output and ISO fixes** on `refactor/python-package`:
+  - `-o` pointing at an existing parent directory creates a source-named
+    subdirectory without requiring `-f` unless that child already exists
+  - `--iso` prefers tsMuxeR 4+ `--bdmv-to-iso` for UDF 2.50 output, falls back
+    to `genisoimage`/`mkisofs`, verifies UDF with `file`, and atomically moves
+    the validated image into place
+  - ISO creation failures abort while retaining the BDMV folder
+- **Next:** review and merge PR #6; continue real-disc validation of surgical
+  and BD-J cases before burning.
