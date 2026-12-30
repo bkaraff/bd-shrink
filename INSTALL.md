@@ -29,6 +29,7 @@ Copying only `bd_shrink.sh` into another directory is not supported — it will 
 | `bc` | `sudo dnf install bc` | `bc --version` |
 | `python3` | Usually pre-installed | `python3 --version` |
 | `systemd-run` | Part of `systemd` (always present on Fedora) | `systemd-run --version` |
+| `file` | Usually pre-installed (`sudo dnf install file`); required when `--iso` verifies UDF | `file --version` |
 | `libbluray-utils` | `sudo dnf install libbluray-utils` | `bd_info --help` |
 
 ## tsMuxeR Setup
@@ -72,8 +73,10 @@ sudo dnf install ffmpeg libbluray-utils
 | `genisoimage` | `sudo dnf install genisoimage` | `genisoimage --version` |
 | `eject` | Part of `util-linux` (always pre-installed on Fedora) | `eject --version` |
 
-`growisofs` with `genisoimage` burns directly to BD-R with proper UDF 2.50. This is the preferred method for player compatibility.
-`xorriso` is pre-installed on Fedora and used by the script for MD5 verification and ISO creation, but is not a manual install dependency.
+`--iso` uses tsMuxeR 4+'s `--bdmv-to-iso` to create a UDF 2.50 Blu-ray image, falling back to `genisoimage -udf` (or a non-xorriso `mkisofs`) when tsMuxeR lacks that mode. ISO creation fails and leaves the BDMV folder in place if no UDF image can be produced.
+
+`growisofs` with `genisoimage` burns directly to BD-R with proper UDF bridge data. This is the preferred method for player compatibility.
+`xorriso` is pre-installed on Fedora and used as a `--burn` fallback, but it cannot create Blu-ray UDF ISO images and is not used for `--iso`.
 
 ## Optional: Playback & Testing
 

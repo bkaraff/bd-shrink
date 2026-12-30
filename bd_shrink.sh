@@ -532,18 +532,25 @@ show_install_deps() {
         echo "  ✗ gum  (TUI mode) — sudo dnf install gum"
     fi
 
-    # genisoimage (--iso output, --burn UDF filesystem)
-    if command -v genisoimage &>/dev/null; then
-        echo "  ✓ genisoimage  (--iso output, --burn UDF)"
+    # file (--iso UDF verification)
+    if command -v file &>/dev/null; then
+        echo "  ✓ file  (--iso UDF verification)"
     else
-        echo "  ✗ genisoimage  (--iso output, --burn) — sudo dnf install genisoimage"
+        echo "  ✗ file  (--iso UDF verification) — sudo dnf install file"
     fi
 
-    # xorriso (--iso output fallback, no UDF)
-    if command -v xorriso &>/dev/null; then
-        echo "  ✓ xorriso  (--iso output, fallback)"
+    # genisoimage (fallback --iso writer, --burn UDF filesystem)
+    if command -v genisoimage &>/dev/null; then
+        echo "  ✓ genisoimage  (fallback --iso writer, --burn UDF)"
     else
-        echo "  ✗ xorriso  (--iso output, fallback) — sudo dnf install xorriso"
+        echo "  ✗ genisoimage  (fallback --iso writer, --burn) — sudo dnf install genisoimage"
+    fi
+
+    # xorriso (burn fallback only; not a Blu-ray UDF ISO writer)
+    if command -v xorriso &>/dev/null; then
+        echo "  ✓ xorriso  (--burn fallback)"
+    else
+        echo "  ✗ xorriso  (--burn fallback) — sudo dnf install xorriso"
     fi
 
     # growisofs (--burn, preferred for UDF bridge)
@@ -596,9 +603,17 @@ check_deps() {
     if [[ ${#missing[@]} -gt 0 ]]; then
         die "Missing required tools: ${missing[*]}"
     fi
+    if $OUTPUT_ISO && ! command -v file &>/dev/null; then
+        die "--iso requires the 'file' utility to verify the created image is UDF-formatted"
+    fi
     if ! python3 -c "import json, struct, os, sys" 2>/dev/null; then
         die "Python3 missing standard library modules"
     fi
+}
+
+iso_fail() {
+    [[ -n "${ISO_TMP:-}" ]] && rm -f -- "$ISO_TMP" 2>/dev/null || true
+    die "$1 — BDMV folder retained at: $DST"
 }
 
 burn_output() {
@@ -1438,41 +1453,40 @@ if $OUTPUT_ISO; then
     fi
     log "Creating ISO: ${ISO_OUT}..."
 
-    # Only include BDMV and CERTIFICATE in the ISO; never include the .work directory
-    # Priority: genisoimage > real mkisofs (not xorriso-emulated) > xorriso native
-    _use_native_xorriso=false
-    if command -v genisoimage &>/dev/null; then
-        run_ff genisoimage -udf -allow-limited-size -V "$ISO_LABEL" -o "$ISO_OUT" \
-            -graft-points BDMV="$DST/BDMV" CERTIFICATE="$DST/CERTIFICATE" 2>/dev/null || {
-            warn "ISO creation failed with genisoimage"
-        }
+    # Only include BDMV and CERTIFICATE; never include the .work directory.
+    # Prefer tsMuxeR's UDF 2.50 writer, then UDF-capable genisoimage/mkisofs.
+    # Write to a temporary sibling and move into place only after UDF validation,
+    # so a failed run cannot leave (or overwrite with) an unplayable ISO.
+    ISO_TMP="${ISO_OUT%.iso}.partial.$$.iso"
+    tsmuxer_help="$("$TSMUXER_BIN" --help 2>&1 || true)"
+    if [[ "$tsmuxer_help" == *"--bdmv-to-iso"* ]]; then
+        log "  Using tsMuxeR to create a UDF 2.50 Blu-ray image..."
+        run_ff "$TSMUXER_BIN" --bdmv-to-iso "$DST/BDMV" "$ISO_TMP" || \
+            iso_fail "ISO creation failed with tsMuxeR"
+    elif command -v genisoimage &>/dev/null; then
+        run_ff genisoimage -udf -allow-limited-size -V "$ISO_LABEL" -o "$ISO_TMP" \
+            -graft-points BDMV="$DST/BDMV" CERTIFICATE="$DST/CERTIFICATE" 2>/dev/null || \
+            iso_fail "ISO creation failed with genisoimage"
     elif command -v mkisofs &>/dev/null; then
-        # Check whether mkisofs is really xorriso (which does not support -udf)
         if LC_ALL=C mkisofs --version 2>&1 | grep -qi xorriso; then
-            _use_native_xorriso=true
+            iso_fail "xorriso's mkisofs shim cannot create the required Blu-ray UDF image. Use tsMuxeR 4+ or install genisoimage."
         else
-            run_ff mkisofs -udf -allow-limited-size -V "$ISO_LABEL" -o "$ISO_OUT" \
-                -graft-points BDMV="$DST/BDMV" CERTIFICATE="$DST/CERTIFICATE" 2>/dev/null || {
-                warn "ISO creation failed with mkisofs"
-            }
+            run_ff mkisofs -udf -allow-limited-size -V "$ISO_LABEL" -o "$ISO_TMP" \
+                -graft-points BDMV="$DST/BDMV" CERTIFICATE="$DST/CERTIFICATE" 2>/dev/null || \
+                iso_fail "ISO creation failed with mkisofs"
         fi
     else
-        _use_native_xorriso=true
-    fi
-    if $_use_native_xorriso && command -v xorriso &>/dev/null; then
-        run_ff xorriso -outdev "$ISO_OUT" -volid "$ISO_LABEL" \
-            -map "$DST/BDMV" /BDMV -map "$DST/CERTIFICATE" /CERTIFICATE -commit 2>/dev/null || {
-            warn "ISO creation failed with xorriso"
-        }
-    elif $_use_native_xorriso; then
-        warn "No ISO creation tool found (genisoimage/mkisofs/xorriso). Install one and run:"
-        warn "  genisoimage -udf -allow-limited-size -V '${ISO_LABEL}' -o ${ISO_OUT} \\"
-        warn "    -graft-points BDMV=${DST}/BDMV CERTIFICATE=${DST}/CERTIFICATE"
+        iso_fail "No Blu-ray UDF ISO writer found. Use tsMuxeR 4+ or install genisoimage."
     fi
 
-    if [[ ! -f "$ISO_OUT" ]]; then
-        die "ISO creation failed"
+    if [[ ! -f "$ISO_TMP" ]]; then
+        iso_fail "ISO creation failed"
     fi
+    iso_type="$(LC_ALL=C file -b "$ISO_TMP")"
+    [[ "$iso_type" == *UDF* ]] || iso_fail "Created ISO has no UDF filesystem and is not Blu-ray compatible."
+    mv -f -- "$ISO_TMP" "$ISO_OUT" || iso_fail "Failed to move verified ISO into place"
+    ISO_TMP=""
+    log "  ISO verified as UDF: ${ISO_OUT}"
 fi
 
 # ─── Phase 6: Validate ───────────────────────────────────────────────────────

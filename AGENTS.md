@@ -79,7 +79,7 @@ Phases:
 - Keep-original-if-fits applies to the main video in surgical mode (original main clips fit remaining budget after measured extras/menus → copy instead of encode; skipped for movie-only and fixed overrides)
 - Audio is passthrough (stream copy) by default. `--reencode-audio` enables opt-in AC3 re-encode using `--main-audio` (640k primary), `--commentary-ab` (128k secondary), `--extras-ab` (128k extras); lossless/non-BD codecs and tracks above target are re-encoded, compatible lossy tracks at/below target are copied, MPEG audio skipped. Policy lives in `budget.effective_audio_bitrate_bps` and is shared by pre-budget and `encode.py`.
 - `-f` is checked **before** dry-run exit — needed even with `-n` if output exists
-- `--iso` creates an ISO; `--burn --iso` also creates one and then burns from it
+- `--iso` creates a UDF 2.50 Blu-ray ISO (prefers tsMuxeR 4+ `--bdmv-to-iso`, then `genisoimage`/`mkisofs`); requires `file` to verify UDF and aborts on failure while retaining the BDMV folder. `--burn --iso` also creates one and then burns from it
 - `--nice` with no argument defaults to `N=19`; valid range 0–19. Applied via `systemd-run --property=Nice` for the bash `run_ff` and `nice -n` for encoder subprocesses inside the Phase 4 Python process.
 - `MAIN_PASSES` controls single- vs two-pass encoding. Set to `1` via `--main-passes 1` for faster encode (matches BD-Rebuilder's "Very Fast" mode). Default is `2` (quality).
 
@@ -92,8 +92,9 @@ Critical details:
 - `genisoimage` and `growisofs` are required for direct burning
 - `burn_output()` resolves full binary paths via `command -v` before passing to `run_ff()`, because `run_ff()` launches via `systemd-run` with a restricted `PATH` (`/usr/local/bin:/usr/bin:/bin`) that may not include Homebrew or other non-standard bin directories
 - `MKISOFS` is set to the full path of `genisoimage` when calling `growisofs` because `/usr/bin/mkisofs` on this system is `xorriso`'s stub and does **not** support `-udf`
+- `--iso` writes to a temporary sibling first and moves it to the final path only after `file` confirms UDF; failure aborts and removes only the temporary image
 - `-allow-limited-size` is required; M2TS files commonly exceed 4 GiB
-- UDF 2.00 is what `genisoimage` produces; players that strictly require UDF 2.50 may still reject the disc
+- UDF 2.00 is what `genisoimage` produces; players that strictly require UDF 2.50 may still reject the disc. tsMuxeR `--bdmv-to-iso` produces UDF 2.50.
 - No MD5 verification; growisofs handles BD-R write verification internally
 
 ## Menu preservation (surgical mode)
@@ -123,7 +124,8 @@ After copying all playlist-referenced clips, the surgical rebuild does a final p
 | `bc` | Math | |
 | `python3` | `bd_shrink/` package (stdlib only), tests | |
 | `systemd-run` | Transient services for all `run_ff` subprocesses (encode precompute, rebuild, ISO, burn) | Required |
-| `genisoimage` | UDF ISO creation for burn | |
+| `file` | Verify `--iso` image has a UDF filesystem | Required for `--iso` |
+| `genisoimage` | Fallback UDF ISO writer; UDF creation for burn | |
 | `growisofs` | BD-R burning | From `dvd+rw-tools` |
 | `mount` | ISO mounting (optional) | For `.iso` input; falls back to `bsdtar` or `7z` if unavailable |
 | `bsdtar` or `7z` | ISO extraction fallback | If `mount` unavailable |

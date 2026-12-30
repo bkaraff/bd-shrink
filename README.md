@@ -89,7 +89,7 @@ The main bitrate is finalized again after extras/audio/subtitles are extracted a
 ## Output
 
 - **Folder**: Complete BDMV structure in a source-named subdirectory. When `-o` points to a parent directory (e.g., `/mnt/nvme/`), the script creates `<source-title>/` inside it with `BDMV/` and `CERTIFICATE/`. The `.work` directory lives as a sibling in the output root.
-- **ISO** (`--iso`): ISO file named after the source title (e.g., `<source-title>.iso`) containing only `BDMV/` and `CERTIFICATE/`. The `.work` directory is never included.
+- **ISO** (`--iso`): UDF 2.50 Blu-ray ISO named after the source title (e.g., `<source-title>.iso`) containing only `BDMV/` and `CERTIFICATE/`. The `.work` directory is never included. tsMuxeR 4+ creates the image (`--bdmv-to-iso`), falling back to UDF-capable `genisoimage`/`mkisofs`. ISO creation or UDF validation failure aborts the run; the BDMV folder is retained and no unverified ISO is left at the final path.
 - **Burn** (`--burn`): Burn output to BD-R disc via `growisofs` or `xorriso`. Same exclusion of work files applies.
 
 ## File structure of a typical BD50
@@ -149,13 +149,14 @@ CERTIFICATE/
 | Tool | Purpose |
 |------|---------|
 | `ffmpeg` / `ffprobe` | Encoding, stream probing, extraction |
-| `tsMuxeR` | Blu-ray structure authoring (v2.7.0+) |
+| `tsMuxeR` | Blu-ray structure authoring (v2.7.0+; v4+ for UDF ISO output) |
 | `bc` | Math calculations |
 | `python3` | `bd_shrink/` Python package (MPLS parsing, budget, encoding) |
 | `systemd-run` | Transient service management (part of systemd) |
+| `file` | Verify `--iso` output is UDF (required when `--iso`) |
 | `libbluray-utils` | `bd_info` / `bd_list_titles` (optional) |
 | `growisofs` (from `dvd+rw-tools`) | BD-R burning with UDF bridge (optional, `--burn`) |
-| `genisoimage` | UDF ISO creation for `growisofs` (optional, `--burn`) |
+| `genisoimage` | Fallback UDF ISO writer for `--iso`; UDF creation for `growisofs` (optional, `--burn`) |
 | `eject` (from `util-linux`) | Disc ejection after burn (optional, `--burn`) |
 | `vlc` or `mpv` + `libbluray` | Playback / testing output before burning (optional) |
 
