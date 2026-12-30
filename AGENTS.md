@@ -2,11 +2,11 @@
 
 ## Project overview
 
-**Bash** driver script that shrinks BD50 Blu-ray backups or video files to BD25-compatible BDMV folders. A Python package in `bd_shrink/` handles MPLS binary parsing, probing/inventory, classification, budget, precompute, and encoding. Output is authored with `tsMuxeR`.
+**Bash** driver script that shrinks BD50 Blu-ray backups or video files to BD25-compatible BDMV folders or verified UDF Blu-ray ISOs. A Python package in `bd_shrink/` handles MPLS binary parsing, probing/inventory, classification, budget, precompute, and encoding. Output is authored with `tsMuxeR`.
 
 - Source: BDMV folder, parent folder containing `BDMV/`, ISO image file (`.iso`), or a single video file (`.mkv`/`.mp4`/`.m4v`)
-- `--movie-only` is the reliable mode; default surgical mode preserves original menus and structure (IGS/HDMV and BD-J)
-- `--codec hevc` uses `libx265` when `tsMuxeR` supports `V_MPEGH/ISO/HEVC`
+- `--movie-only` is the reliable mode; default surgical mode preserves original menus and structure (IGS/HDMV and BD-J, though BD-J discs warn and should be tested)
+- `--codec hevc` uses `libx265` and `V_MPEGH/ISO/HEVC` (requires a `tsMuxeR` build with HEVC support)
 
 ## Key commands
 
@@ -34,6 +34,9 @@ python3 -m unittest discover -s tests -v
 
 # Burn directly to BD-R (pipes genisoimage into growisofs; no temp ISO)
 ./bd_shrink.sh -s /path/to/BDMV -o /output -f --movie-only --burn
+
+# Create a verified UDF Blu-ray ISO
+./bd_shrink.sh -s /path/to/BDMV -o /output -f --movie-only --iso
 
 # Create ISO for archival + burn
 ./bd_shrink.sh -s /path/to/BDMV -o /output -f --movie-only --burn --iso
@@ -79,13 +82,16 @@ Phases:
 - Keep-original-if-fits applies to the main video in surgical mode (original main clips fit remaining budget after measured extras/menus → copy instead of encode; skipped for movie-only and fixed overrides)
 - Audio is passthrough (stream copy) by default. `--reencode-audio` enables opt-in AC3 re-encode using `--main-audio` (640k primary), `--commentary-ab` (128k secondary), `--extras-ab` (128k extras); lossless/non-BD codecs and tracks above target are re-encoded, compatible lossy tracks at/below target are copied, MPEG audio skipped. Policy lives in `budget.effective_audio_bitrate_bps` and is shared by pre-budget and `encode.py`.
 - `-f` is checked **before** dry-run exit — needed even with `-n` if output exists
-- `--iso` creates a UDF 2.50 Blu-ray ISO (prefers tsMuxeR 4+ `--bdmv-to-iso`, then `genisoimage`/`mkisofs`); requires `file` to verify UDF and aborts on failure while retaining the BDMV folder. `--burn --iso` also creates one and then burns from it
+- `--iso` creates a UDF 2.50 Blu-ray ISO (prefers tsMuxeR 4+ `--bdmv-to-iso`, then `genisoimage`/`mkisofs`, which produce UDF 2.00); requires `file` to verify UDF and aborts on failure while retaining the BDMV folder. `--burn --iso` also creates one and then burns from it
+- `--codec h264` (default) uses `libx264`; `--codec hevc` uses `libx265`
 - `--nice` with no argument defaults to `N=19`; valid range 0–19. Applied via `systemd-run --property=Nice` for the bash `run_ff` and `nice -n` for encoder subprocesses inside the Phase 4 Python process.
 - `MAIN_PASSES` controls single- vs two-pass encoding. Set to `1` via `--main-passes 1` for faster encode (matches BD-Rebuilder's "Very Fast" mode). Default is `2` (quality).
+- `--clean-work` removes the work directory after a successful run; by default it is retained for inspection/resume. `--work DIR` overrides the default `<output>.work` location.
+- `--tui` forces the interactive TUI (requires `gum`); it otherwise auto-launches when `-s`/`-o` are omitted on an interactive terminal.
 
 ## Burn path
 
-`--burn` alone pipes `genisoimage -udf -allow-limited-size` directly to `growisofs` — no temp ISO. `--burn --iso` creates an ISO first, then burns it.
+`--burn` alone pipes `genisoimage -udf -allow-limited-size` directly to `growisofs` — no temp ISO (both required). `--burn --iso` creates an ISO first, then burns it with `growisofs`, falling back to `xorriso -as cdrecord` if `growisofs` is absent.
 
 Critical details:
 
@@ -135,7 +141,7 @@ Run `./bd_shrink.sh --install-deps` to see install commands.
 
 ## Work directories
 
-Default: `${OUTPUT}.work` (sibling of output). Configurable via `-w / --work`. When `-o` points to an existing parent directory without `BDMV/`, a source-named subdirectory is created; the `.work` directory stays a sibling of that subdirectory.
+Default: `${OUTPUT}.work` (sibling of output). Configurable via `-w / --work`. When `-o` points to an existing parent directory without `BDMV/`, a source-named subdirectory is created; the `.work` directory stays a sibling of that subdirectory. The work directory is retained on success unless `--clean-work` is passed.
 
 ## Logging
 
@@ -145,7 +151,7 @@ Mirrored to a log file in `/var/log/bd-shrink` if writable, otherwise `~/.local/
 
 Auto-launched when `-s`/`-o` are omitted (requires `gum`). The TUI runs in a loop so any step can be revisited from the summary:
 
-1. **Source** — fuzzy-filter contents of saved `SOURCE_ROOT`, or browse filesystem. Auto-detects BDMV (`index.bdmv`, `BDMV/index.bdmv`, `*/BDMV/index.bdmv`), video files (`.mkv`/`.m2ts`/`.ts`), or ISO files.
+1. **Source** — fuzzy-filter contents of saved `SOURCE_ROOT`, or browse filesystem. Auto-detects BDMV (`index.bdmv`, `BDMV/index.bdmv`, `*/BDMV/index.bdmv`), video files (`.mkv`/`.mp4`/`.m4v`/`.m2ts`/`.ts`), or ISO files.
 2. **Output** — text input with sensible default based on source name.
 3. **Mode** — radio choice: *Full disc (keep menus, extras)* or *Movie-only (no menus, fresh BD)*.
 4. **Output format** — radio choice: *Folder (BDMV)* or *ISO (.iso file)*.
@@ -157,14 +163,14 @@ Auto-launched when `-s`/`-o` are omitted (requires `gum`). The TUI runs in a loo
 
 ## Gotchas
 
-- **bash only**: `README.md` still incorrectly says "Requires zsh"; the script was rewritten in bash. Use `bash -n bd_shrink.sh` for syntax checks, not `zsh -n`.
+- **bash only**: use `bash -n bd_shrink.sh` for syntax checks, not `zsh -n`.
 - **`local` is only valid inside functions** in bash.
 - Use `read < file` for line-oriented metadata reads; the script reads metadata files with `read`/`while read` loops, not `$(< file)`.
 - `EXTRAS_CLIPS` and `MAIN_CLIPS` have trailing newlines from `while read` — trimmed with parameter expansion (`${VAR%$'\n'}`) before use.
-- Playlist `clips` arrays are deduplicated during inventory assembly (preserving order).
-- **Pass 2 validation**: after encoding, the raw video output (`.h264` or `.hevc`) is checked for a NAL start code; corrupt files are removed so they don't reach `tsMuxeR`.
+- Playlist `clips` arrays are deduplicated during inventory assembly (preserving order), and budget clip sets are deduplicated across playlists.
+- **Encode retries**: encoding retries failed ffmpeg commands up to 3 times and removes partial video from failed attempts; there is currently no post-encode NAL start-code validation of successful outputs.
 - SRT subtitles are extracted but currently skipped when building tsMuxeR meta; PGS subtitles pass through. DVD/VobSub subtitles are filtered out.
-- Movie-only mode allocates all space to video; audio + subtitle + container overhead can push total ~1–2% over target.
+- Movie-only mode omits menus and extras; sizing still accounts for estimated/measured audio, subtitles, and mux overhead, but final output size can vary from the estimate (reported in Phase 6).
 
 ## Known issues
 
@@ -177,9 +183,16 @@ Auto-launched when `-s`/`-o` are omitted (requires `gum`). The TUI runs in a loo
 - **ISO image support** — accepts `.iso` input files; auto-mounts with `mount -o loop,ro` or falls back to `bsdtar`/`7z` extraction if unavailable
 - **TUI validation** — updated source selection to accept `.iso` alongside `.mkv`/`.mp4`/`.m4v` files
 
-### Bug fixes
-- **Brace-in-path crashes (H1)** — fixed `.format()` scope in path joining (lines 1739, 1823)
-- **HEVC passlog glob (H2)** — defensive glob for `.log` files instead of hardcoded `-0.log` (lines 1880, 1902, 1906)
+### Current branch changes (refactor/python-package)
+- **Python package extraction** — embedded Python logic moved into `bd_shrink/` with stdlib `unittest` coverage under `tests/`
+- **Two-stage measured budget** — pre-budget estimates plus post-extraction measurement/finalization of extras, audio, subtitles, and main bitrate
+- **Opt-in audio re-encode** — `--reencode-audio` with shared bitrate policy and AC3 re-encoding of lossless/oversized tracks
+- **Output naming** — `-o <existing-parent>` creates a source-named subdirectory; explicit output paths remain unchanged
+- **Verified UDF ISO output** — tsMuxeR 4+ `--bdmv-to-iso` preferred, UDF-checked temporary image moved into place only after validation
+
+### Bug fixes (historical)
+- **Brace-in-path crashes (H1)** — fixed `.format()` scope in path joining
+- **HEVC passlog glob (H2)** — defensive glob for `.log` files instead of hardcoded `-0.log`
 - **Argument validation** — added `--target` integer check and audio-bitrate format validation (`NNNk` or `NNN`)
 - **Missing file guards** — `MovieObject.bdmv` copy now skips gracefully if file doesn't exist; no more fatal errors on incomplete discs
 - **Resume parity (M5)** — audio track count verified on resume (matches extras behavior)

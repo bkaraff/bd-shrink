@@ -30,7 +30,6 @@ Copying only `bd_shrink.sh` into another directory is not supported — it will 
 | `python3` | Usually pre-installed | `python3 --version` |
 | `systemd-run` | Part of `systemd` (always present on Fedora) | `systemd-run --version` |
 | `file` | Usually pre-installed (`sudo dnf install file`); required when `--iso` verifies UDF | `file --version` |
-| `libbluray-utils` | `sudo dnf install libbluray-utils` | `bd_info --help` |
 
 ## tsMuxeR Setup
 
@@ -56,7 +55,7 @@ on `PATH`, and invokes the resolved executable path through `systemd-run`.
 
 ```bash
 # rpmfusion-free should already be enabled (check with: dnf repolist)
-sudo dnf install ffmpeg libbluray-utils
+sudo dnf install ffmpeg
 ```
 
 ## Optional: TUI mode
@@ -73,10 +72,19 @@ sudo dnf install ffmpeg libbluray-utils
 | `genisoimage` | `sudo dnf install genisoimage` | `genisoimage --version` |
 | `eject` | Part of `util-linux` (always pre-installed on Fedora) | `eject --version` |
 
-`--iso` uses tsMuxeR 4+'s `--bdmv-to-iso` to create a UDF 2.50 Blu-ray image, falling back to `genisoimage -udf` (or a non-xorriso `mkisofs`) when tsMuxeR lacks that mode. ISO creation fails and leaves the BDMV folder in place if no UDF image can be produced.
+`--iso` uses tsMuxeR 4+'s `--bdmv-to-iso` to create a UDF 2.50 Blu-ray image, falling back to `genisoimage -udf` (or a non-xorriso `mkisofs`) when tsMuxeR lacks that mode; the fallback produces UDF 2.00. ISO creation fails, removes its temporary image, and leaves the BDMV folder in place if no valid UDF image can be produced.
 
 `growisofs` with `genisoimage` burns directly to BD-R with proper UDF bridge data. This is the preferred method for player compatibility.
-`xorriso` is pre-installed on Fedora and used as a `--burn` fallback, but it cannot create Blu-ray UDF ISO images and is not used for `--iso`.
+`xorriso` is pre-installed on Fedora and used as the `--burn --iso` fallback when `growisofs` is missing, but it cannot create Blu-ray UDF ISO images and is not used for `--iso` creation.
+
+## Optional: ISO Input
+
+| Tool | Where to get it | Check |
+|------|----------------|-------|
+| `mount` | Part of `util-linux` (usually pre-installed) | `mount --version` |
+| `bsdtar` or `7z` | `sudo dnf install bsdtar` / `sudo dnf install 7zip` | `bsdtar --version` / `7z` |
+
+`.iso` inputs are mounted read-only with `mount -o loop,ro` when possible, otherwise extracted with `bsdtar` or `7z`.
 
 ## Optional: Playback & Testing
 
@@ -85,6 +93,7 @@ sudo dnf install ffmpeg libbluray-utils
 | `vlc` | `sudo dnf install vlc` | `vlc --version` |
 | `mpv` | `sudo dnf install mpv` | `mpv --version` |
 | `libbluray` | `sudo dnf install libbluray` | (dependency, no direct command) |
+| `libbluray-utils` | `sudo dnf install libbluray-utils` | `bd_info --help` |
 
 Test before burning: `vlc /path/to/BDMV` or `mpv bd:// --bluray-device=/path/to/output`.
 
@@ -94,4 +103,11 @@ Run the dry-run to confirm everything works:
 
 ```bash
 ./bd_shrink.sh -s /path/to/BDMV -o /tmp/test -n -f --movie-only
+```
+
+Run the test suite from the repository checkout:
+
+```bash
+bash -n bd_shrink.sh
+python3 -m unittest discover -s tests -v
 ```
