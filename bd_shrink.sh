@@ -888,17 +888,15 @@ fi
 if [[ -d "$OUTPUT" ]] && [[ ! -d "$OUTPUT/BDMV" ]]; then
     source_title=$(get_source_title "$SOURCE")
     output_candidate="${OUTPUT%/}/${source_title}"
-    if [[ -d "$output_candidate" ]]; then
-        OUTPUT="$output_candidate"
+    OUTPUT="$output_candidate"
+    if [[ -e "$OUTPUT" ]]; then
         log "Output directory is a parent folder — using existing ${OUTPUT}"
-    elif $FORCE; then
-        mkdir -p "$output_candidate" || die "Cannot create output subdirectory: ${output_candidate}"
-        OUTPUT="$output_candidate"
+    else
         log "Output directory is a parent folder — creating ${OUTPUT}"
     fi
 fi
 
-if [[ -d "$OUTPUT" ]] && ! $FORCE; then
+if [[ -e "$OUTPUT" ]] && ! $FORCE; then
     die "Output directory exists. Use -f to overwrite."
 fi
 

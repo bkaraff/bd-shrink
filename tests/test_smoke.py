@@ -62,6 +62,26 @@ class SmokeTests(unittest.TestCase):
 
     @unittest.skipUnless(_tool('ffmpeg') and _tool('ffprobe'),
                          'ffmpeg/ffprobe required for integration smoke test')
+    def test_existing_parent_autonames_without_force(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            env = self._base_env(root)
+            movie = self._make_movie(root)
+            parent = root / 'Videos'
+            parent.mkdir()
+            out = parent / 'clip'
+            r = subprocess.run([
+                'bash', str(SCRIPT), '-s', str(movie), '-o', str(parent),
+                '-t', '23', '-n',
+            ], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(r.returncode, 0, msg=r.stdout + '\n' + r.stderr)
+            self.assertIn(f'Output directory is a parent folder — creating {out}',
+                          r.stdout)
+            self._assert_work_outputs(Path(str(out) + '.work'), r.stdout)
+            self.assertFalse(out.exists(), 'dry-run must not create output')
+
+    @unittest.skipUnless(_tool('ffmpeg') and _tool('ffprobe'),
+                         'ffmpeg/ffprobe required for integration smoke test')
     def test_symlinked_script_dry_run(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
